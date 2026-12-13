@@ -80,6 +80,14 @@
                 </form>
 
             {% endif %}
+            {% if current_user and current_user.id != user.id %}
+                <form method="post" action="{{url_for('submit_content_report',content_type='profile',content_id=user.id)}}" class="form">
+                    <input type="hidden" name="csrf_token" value="{{csrf_token}}">
+                    <select name="reason" required><option value="">Report profile</option><option value="spam">Spam</option><option value="harassment">Harassment</option><option value="misinformation">Misinformation</option><option value="inappropriate">Inappropriate content</option><option value="impersonation">Impersonation</option><option value="other">Other</option></select>
+                    <input name="details" maxlength="1000" placeholder="Optional details">
+                    <button class="btn ghost" type="submit">Submit report</button>
+                </form>
+            {% endif %}
 
         </div>
 

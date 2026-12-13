@@ -102,6 +102,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS messages (id BIGSERIAL PRIMARY KEY, sender_id BIGINT NOT NULL, receiver_id BIGINT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, read_at TEXT); CREATE TABLE IF NOT EXISTS patient_inquiries (id BIGSERIAL PRIMARY KEY, physio_id BIGINT NOT NULL, patient_name TEXT NOT NULL, patient_email TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, read_at TEXT);
         CREATE TABLE IF NOT EXISTS admin_audit_log (id BIGSERIAL PRIMARY KEY, admin_user_id BIGINT NOT NULL, action TEXT NOT NULL, target_user_id BIGINT, details TEXT, created_at TEXT NOT NULL);
         """)
+        c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user'")
     else:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, phone TEXT, qualification TEXT, specialization TEXT, state TEXT, city TEXT, pincode TEXT, registration_no TEXT, verified_email INTEGER DEFAULT 0, verified_physio INTEGER DEFAULT 0, disabled INTEGER DEFAULT 0, photo TEXT, photo_data BLOB, photo_mime TEXT, bio TEXT, clinic TEXT, experience TEXT, education TEXT, website TEXT, created_at TEXT NOT NULL);
@@ -117,10 +118,50 @@ def init_db():
         CREATE TABLE IF NOT EXISTS admin_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, admin_user_id INTEGER NOT NULL, action TEXT NOT NULL, target_user_id INTEGER, details TEXT, created_at TEXT NOT NULL);
         """)
         cols = {r["name"] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+        if "role" not in cols:
+            c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
+
         for col, definition in [("bio","TEXT"),("clinic","TEXT"),("experience","TEXT"),("education","TEXT"),("website","TEXT"),("photo","TEXT"),("photo_data","BLOB"),("photo_mime","TEXT"),("pincode","TEXT"),("disabled","INTEGER DEFAULT 0")]:
             if col not in cols: c.execute(f"ALTER TABLE users ADD COLUMN {col} {definition}")
         hv_cols = {r["name"] for r in c.execute("PRAGMA table_info(home_visits)").fetchall()}
         if "pincode" not in hv_cols: c.execute("ALTER TABLE home_visits ADD COLUMN pincode TEXT NOT NULL DEFAULT ''")
+    if c.postgres:
+        c.execute("""CREATE TABLE IF NOT EXISTS admin_invitations (
+            id BIGSERIAL PRIMARY KEY, email TEXT NOT NULL, role TEXT NOT NULL,
+            token_hash TEXT UNIQUE NOT NULL, invited_by BIGINT NOT NULL,
+            expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS content_reports (
+            id BIGSERIAL PRIMARY KEY, reporter_id BIGINT NOT NULL,
+            content_type TEXT NOT NULL, content_id BIGINT NOT NULL,
+            reason TEXT NOT NULL, details TEXT, status TEXT NOT NULL DEFAULT 'pending',
+            reviewed_by BIGINT, created_at TEXT NOT NULL, reviewed_at TEXT)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS content_moderation (
+            id BIGSERIAL PRIMARY KEY, content_type TEXT NOT NULL, content_id BIGINT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'visible', reason TEXT, action_by BIGINT,
+            updated_at TEXT NOT NULL, UNIQUE(content_type, content_id))""")
+        c.execute("""CREATE TABLE IF NOT EXISTS moderation_actions (
+            id BIGSERIAL PRIMARY KEY, report_id BIGINT, actor_id BIGINT NOT NULL,
+            content_type TEXT NOT NULL, content_id BIGINT NOT NULL,
+            action TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL)""")
+    else:
+        c.execute("""CREATE TABLE IF NOT EXISTS admin_invitations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, role TEXT NOT NULL,
+            token_hash TEXT UNIQUE NOT NULL, invited_by INTEGER NOT NULL,
+            expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS content_reports (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, reporter_id INTEGER NOT NULL,
+            content_type TEXT NOT NULL, content_id INTEGER NOT NULL,
+            reason TEXT NOT NULL, details TEXT, status TEXT NOT NULL DEFAULT 'pending',
+            reviewed_by INTEGER, created_at TEXT NOT NULL, reviewed_at TEXT)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS content_moderation (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, content_type TEXT NOT NULL, content_id INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'visible', reason TEXT, action_by INTEGER,
+            updated_at TEXT NOT NULL, UNIQUE(content_type, content_id))""")
+        c.execute("""CREATE TABLE IF NOT EXISTS moderation_actions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, report_id INTEGER, actor_id INTEGER NOT NULL,
+            content_type TEXT NOT NULL, content_id INTEGER NOT NULL,
+            action TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL)""")
+
     c.commit(); c.close()
     sync_existing_photos()
 
@@ -482,6 +523,8 @@ def profile_media(user_id):
     if login_redirect:
         return login_redirect
     c=db(); u=c.execute("SELECT photo_data,photo_mime FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
+    viewer=current_user()
+    if moderation_status("profile", user_id) == "hidden" and (not viewer or viewer["role"] not in STAFF_ROLES) and (not viewer or viewer["id"] != user_id): abort(404)
     if not u or not u["photo_data"]: abort(404)
     return send_file(BytesIO(bytes(u["photo_data"])),mimetype=u["photo_mime"] or "image/jpeg",max_age=86400)
 
@@ -544,6 +587,79 @@ def dashboard():
         unread_notifications=unread_notifications
     )
 
+REPORTABLE_TYPES = {"profile", "post", "job", "event", "message"}
+REPORT_REASONS = {"spam", "harassment", "misinformation", "inappropriate", "impersonation", "other"}
+STAFF_ROLES = {"super_admin", "admin", "moderator"}
+
+
+def moderation_status(content_type, content_id):
+    c = db()
+    row = c.execute("SELECT status FROM content_moderation WHERE content_type=? AND content_id=?", (content_type, content_id)).fetchone()
+    c.close()
+    return row["status"] if row else "visible"
+
+
+def report_target_exists(c, content_type, content_id):
+    table = {"profile":"users", "post":"posts", "job":"jobs", "event":"events", "message":"messages"}.get(content_type)
+    if not table:
+        return False
+    return c.execute(f"SELECT id FROM {table} WHERE id=?", (content_id,)).fetchone() is not None
+
+
+def moderation_record(c, content_type, content_id):
+    return c.execute("SELECT * FROM content_moderation WHERE content_type=? AND content_id=?", (content_type, content_id)).fetchone()
+
+
+def report_content_form(content_type, content_id):
+    if content_type not in REPORTABLE_TYPES:
+        abort(400)
+    login_redirect = require_login()
+    if login_redirect:
+        return login_redirect
+    reporter = current_user()
+    if request.method == "POST":
+        if not rate_limit(f"report:{reporter['id']}", 8, 3600):
+            flash("You have reached the reporting limit. Please try again later.", "error")
+            return redirect(request.referrer or url_for("dashboard"))
+        reason = request.form.get("reason", "").strip()
+        details = request.form.get("details", "").strip()[:1000]
+        c = db()
+        if not report_target_exists(c, content_type, content_id):
+            c.close(); abort(404)
+        if content_type == "message":
+            participant = c.execute("SELECT id FROM messages WHERE id=? AND (sender_id=? OR receiver_id=?)", (content_id, reporter["id"], reporter["id"])).fetchone()
+            if not participant:
+                c.close(); abort(404)
+        if content_type == "profile" and content_id == reporter["id"]:
+            c.close(); abort(400)
+        prior = c.execute("SELECT id FROM content_reports WHERE reporter_id=? AND content_type=? AND content_id=? AND status='pending'", (reporter["id"], content_type, content_id)).fetchone()
+        if prior:
+            c.close(); flash("You have already reported this content.", "info")
+            return redirect(request.referrer or url_for("dashboard"))
+        if reason not in REPORT_REASONS:
+            c.close(); abort(400)
+        c.execute("INSERT INTO content_reports(reporter_id,content_type,content_id,reason,details,status,created_at) VALUES(?,?,?,?,?,'pending',?)", (reporter["id"],content_type,content_id,reason,details,now()))
+        c.commit(); c.close()
+        flash("Thank you. Your report has been submitted for review.", "success")
+        return redirect(request.referrer or url_for("dashboard"))
+    abort(405)
+
+
+def reported_content_summary(c, content_type, content_id):
+    table = {"profile":"users", "post":"posts", "job":"jobs", "event":"events", "message":"messages"}.get(content_type)
+    if not table:
+        return "Content unavailable"
+    row = c.execute(f"SELECT * FROM {table} WHERE id=?", (content_id,)).fetchone()
+    if not row:
+        return "Content no longer exists"
+    if content_type == "profile": return f"Profile: {row['name']} (user #{content_id})"
+    if content_type == "post": return f"Post: {row['title']} — {row['body'][:500]}"
+    if content_type == "job": return f"Job: {row['title']} at {row['organization']} — {row['description'][:500]}"
+    if content_type == "event": return f"Event: {row['title']} — {row['description'][:500]}"
+    # Only the exact reported message is shown to staff; no inbox/thread browsing.
+    return f"Reported message #{content_id}: {row['body'][:500]}"
+
+
 @app.route("/profile/<int:user_id>")
 def profile(user_id):
     login_redirect = require_login()
@@ -551,6 +667,8 @@ def profile(user_id):
         return login_redirect
     c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
     if not u: abort(404)
+    viewer=current_user()
+    if moderation_status("profile", user_id) == "hidden" and (not viewer or viewer["role"] not in STAFF_ROLES) and (not viewer or viewer["id"] != user_id): abort(404)
     return render_template("profile.html",user=u)
 
 @app.route("/directory")
@@ -560,8 +678,8 @@ def directory():
         return login_redirect
     q=request.args.get("q","").strip(); state=request.args.get("state","").strip(); pincode=request.args.get("pincode","").strip(); specialization=request.args.get("specialization","").strip(); c=db()
     if q or state or pincode or specialization:
-        like=f"%{q}%"; sl=f"%{specialization}%"; pl=f"%{pincode}%"; users=c.execute("SELECT * FROM users WHERE (name LIKE ? OR specialization LIKE ? OR qualification LIKE ? OR city LIKE ?) AND (?='' OR state=?) AND (?='' OR pincode LIKE ?) AND (?='' OR specialization LIKE ?) ORDER BY name",(like,like,like,like,state,state,pl,pl,sl,sl)).fetchall()
-    else: users=c.execute("SELECT * FROM users WHERE verified_email=1 AND disabled=0 ORDER BY name").fetchall()
+        like=f"%{q}%"; sl=f"%{specialization}%"; pl=f"%{pincode}%"; users=c.execute("SELECT users.* FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE COALESCE(cm.status,'visible')='visible' AND users.disabled=0 AND users.verified_email=1 AND (users.name LIKE ? OR users.specialization LIKE ? OR users.qualification LIKE ? OR users.city LIKE ?) AND (?='' OR users.state=?) AND (?='' OR users.pincode LIKE ?) AND (?='' OR users.specialization LIKE ?) ORDER BY users.name",(like,like,like,like,state,state,pl,pl,sl,sl)).fetchall()
+    else: users=c.execute("SELECT users.* FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE users.verified_email=1 AND users.disabled=0 AND COALESCE(cm.status,'visible')='visible' ORDER BY users.name").fetchall()
     c.close(); return render_template("directory.html",users=users,q=q,state=state,pincode=pincode,specialization=specialization)
 
 # Keep the existing connection, messaging, community, jobs, home visits, notifications, events and admin routes.
@@ -616,9 +734,9 @@ def find_physio():
 
         query = f"""
             SELECT
-                id,
-                name,
-                specialization,
+                users.id,
+                users.name,
+                users.specialization,
                 education,
                 experience,
                 city,
@@ -626,7 +744,8 @@ def find_physio():
                 pincode,
                 photo
             FROM users
-            WHERE {' AND '.join(conditions)}
+            LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id
+            WHERE COALESCE(cm.status,'visible')='visible' AND {' AND '.join(conditions)}
             ORDER BY name
         """
 
@@ -649,6 +768,7 @@ def public_physio(user_id):
                photo, bio, clinic, website
         FROM users
         WHERE id=? AND verified_email=1 AND disabled=0
+          AND COALESCE((SELECT status FROM content_moderation cm WHERE cm.content_type='profile' AND cm.content_id=users.id),'visible')='visible'
     """, (user_id,)).fetchone()
 
     c.close()
@@ -669,6 +789,7 @@ def patient_message(user_id):
         SELECT id, name, specialization, city, state
         FROM users
         WHERE id=? AND verified_email=1 AND disabled=0
+          AND COALESCE((SELECT status FROM content_moderation cm WHERE cm.content_type='profile' AND cm.content_id=users.id),'visible')='visible'
     """, (user_id,)).fetchone()
 
     c.close()
@@ -808,7 +929,7 @@ def message_user(user_id):
             body=request.form.get("body","").strip()
             if not body or len(body)>5000:flash("Message must be between 1 and 5,000 characters.","error")
             else:c=db();c.execute("INSERT INTO messages(sender_id,receiver_id,body,created_at) VALUES(?,?,?,?)",(u["id"],user_id,body,now()));c.commit();c.close();return redirect(url_for("message_user",user_id=user_id))
-    c=db();thread=c.execute("SELECT messages.*,users.name AS sender_name FROM messages JOIN users ON users.id=messages.sender_id WHERE (sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?) ORDER BY messages.id",(u["id"],user_id,user_id,u["id"])).fetchall();c.execute("UPDATE messages SET read_at=? WHERE sender_id=? AND receiver_id=? AND read_at IS NULL",(now(),user_id,u["id"]));c.commit();c.close();return render_template("message_thread.html",target=target,thread=thread)
+    c=db();thread=c.execute("SELECT messages.*,users.name AS sender_name FROM messages JOIN users ON users.id=messages.sender_id WHERE ((sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)) AND COALESCE((SELECT status FROM content_moderation cm WHERE cm.content_type='message' AND cm.content_id=messages.id),'visible')='visible' ORDER BY messages.id",(u["id"],user_id,user_id,u["id"])).fetchall();c.execute("UPDATE messages SET read_at=? WHERE sender_id=? AND receiver_id=? AND read_at IS NULL",(now(),user_id,u["id"]));c.commit();c.close();return render_template("message_thread.html",target=target,thread=thread)
 
 @app.route("/patient-inquiry/<int:inquiry_id>")
 def patient_inquiry(inquiry_id):
@@ -856,7 +977,7 @@ def community():
             title=request.form.get("title","").strip();body=request.form.get("body","").strip()
             if title and body and len(title)<=200 and len(body)<=5000:c=db();c.execute("INSERT INTO posts(user_id,title,body,created_at) VALUES(?,?,?,?)",(u["id"],title,body,now()));c.commit();c.close()
         return redirect(url_for("community"))
-    c=db();posts=c.execute("SELECT posts.*,users.name FROM posts JOIN users ON users.id=posts.user_id ORDER BY posts.id DESC").fetchall();c.close();return render_template("community.html",posts=posts)
+    c=db();posts=c.execute("SELECT posts.*,users.name FROM posts JOIN users ON users.id=posts.user_id LEFT JOIN content_moderation cm ON cm.content_type='post' AND cm.content_id=posts.id WHERE COALESCE(cm.status,'visible')='visible' ORDER BY posts.id DESC").fetchall();c.close();return render_template("community.html",posts=posts)
 
 @app.route("/jobs",methods=["GET","POST"])
 def jobs():
@@ -870,7 +991,7 @@ def jobs():
         if all(fields) and len(fields[0])<=200 and len(fields[3])<=5000:c=db();c.execute("INSERT INTO jobs(user_id,title,organization,city,description,created_at) VALUES(?,?,?,?,?,?)",(u["id"],*fields,now()));c.commit();c.close();flash("Job posted successfully.","success")
         else:flash("Please complete all job fields.","error")
         return redirect(url_for("jobs"))
-    q=request.args.get("q","").strip();c=db();like=f"%{q}%";rows=c.execute("SELECT jobs.*,users.name FROM jobs JOIN users ON users.id=jobs.user_id WHERE (?='') OR jobs.title LIKE ? OR jobs.organization LIKE ? OR jobs.city LIKE ? OR jobs.description LIKE ? ORDER BY jobs.id DESC",(q,like,like,like,like)).fetchall();c.close();return render_template("jobs.html",jobs=rows,q=q)
+    q=request.args.get("q","").strip();c=db();like=f"%{q}%";rows=c.execute("SELECT jobs.*,users.name FROM jobs JOIN users ON users.id=jobs.user_id LEFT JOIN content_moderation cm ON cm.content_type='job' AND cm.content_id=jobs.id WHERE COALESCE(cm.status,'visible')='visible' AND ((?='') OR jobs.title LIKE ? OR jobs.organization LIKE ? OR jobs.city LIKE ? OR jobs.description LIKE ?) ORDER BY jobs.id DESC",(q,like,like,like,like)).fetchall();c.close();return render_template("jobs.html",jobs=rows,q=q)
 
 @app.route("/home-visits",methods=["GET","POST"])
 def home_visits():
@@ -907,7 +1028,7 @@ def events():
         fields=[request.form.get(x,"").strip() for x in ("title","location","event_date","description")]
         if all(fields):c=db();c.execute("INSERT INTO events(user_id,title,location,event_date,description,created_at) VALUES(?,?,?,?,?,?)",(u["id"],*fields,now()));c.commit();c.close();flash("Event posted successfully.","success")
         return redirect(url_for("events"))
-    c=db();rows=c.execute("SELECT events.*,users.name FROM events JOIN users ON users.id=events.user_id ORDER BY event_date").fetchall();c.close();return render_template("events.html",events=rows)
+    c=db();rows=c.execute("SELECT events.*,users.name FROM events JOIN users ON users.id=events.user_id LEFT JOIN content_moderation cm ON cm.content_type='event' AND cm.content_id=events.id WHERE COALESCE(cm.status,'visible')='visible' ORDER BY event_date").fetchall();c.close();return render_template("events.html",events=rows)
 
 @app.route("/admin")
 def admin():
@@ -1011,6 +1132,104 @@ def admin_delete(user_id):
 def admin_verify(user_id):
     require_admin()
     c=db();c.execute("UPDATE users SET verified_physio=1 WHERE id=?",(user_id,));c.commit();c.close();return redirect(url_for("admin"))
+
+def require_staff_role(allowed_roles):
+    login_redirect = require_login()
+    if login_redirect:
+        return login_redirect
+
+    user = current_user()
+    if not user or user["role"] not in allowed_roles:
+        abort(403)
+    return None
+
+
+@app.route("/report/<content_type>/<int:content_id>", methods=["POST"])
+def submit_content_report(content_type, content_id):
+    return report_content_form(content_type, content_id)
+
+
+@app.route("/staff/moderation")
+def staff_moderation_queue():
+    gate = require_staff_role({"super_admin", "admin", "moderator"})
+    if gate: return gate
+    c = db()
+    reports = c.execute("SELECT r.*,u.name AS reporter_name FROM content_reports r JOIN users u ON u.id=r.reporter_id WHERE r.status='pending' ORDER BY r.id DESC").fetchall()
+    items = []
+    for r in reports:
+        items.append({"report": r, "summary": reported_content_summary(c, r["content_type"], r["content_id"]), "moderation": moderation_record(c, r["content_type"], r["content_id"])})
+    hidden_rows = c.execute("SELECT * FROM content_moderation WHERE status='hidden' ORDER BY updated_at DESC").fetchall()
+    hidden_items = [{"row": h, "summary": reported_content_summary(c, h["content_type"], h["content_id"])} for h in hidden_rows]
+    c.close()
+    return render_template("staff_moderation_queue.html", items=items, hidden_items=hidden_items)
+
+
+@app.route("/staff/moderation/<int:report_id>/review", methods=["POST"])
+def review_content_report(report_id):
+    gate = require_staff_role({"super_admin", "admin", "moderator"})
+    if gate: return gate
+    actor = current_user(); action = request.form.get("action", "").strip(); reason = request.form.get("reason", "").strip()[:500]
+    if action not in {"hide", "dismiss", "restore"}: abort(400)
+    c = db(); report = c.execute("SELECT * FROM content_reports WHERE id=?", (report_id,)).fetchone()
+    if not report:
+        c.close()
+        abort(404)
+    if report["status"] != "pending":
+        c.close()
+        flash("This report has already been reviewed.", "info")
+        return redirect(url_for("staff_moderation_queue"))
+    if action == "restore" and actor["role"] not in {"super_admin", "admin"}:
+        c.close(); abort(403)
+    if action == "hide" and (not reason or len(reason) < 3):
+        c.close(); flash("Please provide a reason of at least 3 characters.", "error"); return redirect(url_for("staff_moderation_queue"))
+    status = "hidden" if action == "hide" else "visible" if action == "restore" else None
+    if status:
+        c.execute("INSERT INTO content_moderation(content_type,content_id,status,reason,action_by,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(content_type,content_id) DO UPDATE SET status=excluded.status,reason=excluded.reason,action_by=excluded.action_by,updated_at=excluded.updated_at", (report["content_type"],report["content_id"],status,reason or action,actor["id"],now()))
+    c.execute("UPDATE content_reports SET status=?,reviewed_by=?,reviewed_at=? WHERE id=?", ("reviewed" if action != "dismiss" else "dismissed",actor["id"],now(),report_id))
+    c.execute("INSERT INTO moderation_actions(report_id,actor_id,content_type,content_id,action,reason,created_at) VALUES(?,?,?,?,?,?,?)", (report_id,actor["id"],report["content_type"],report["content_id"],action,reason or action,now()))
+    c.commit(); c.close(); flash("Report reviewed successfully.", "success"); return redirect(url_for("staff_moderation_queue"))
+
+
+@app.route("/staff/moderation/<content_type>/<int:content_id>/restore", methods=["POST"])
+def restore_moderated_content(content_type, content_id):
+    gate = require_staff_role({"super_admin", "admin"})
+    if gate: return gate
+    if content_type not in REPORTABLE_TYPES: abort(400)
+    actor=current_user(); c=db()
+    row=c.execute("SELECT id FROM content_moderation WHERE content_type=? AND content_id=? AND status='hidden'",(content_type,content_id)).fetchone()
+    if not row: c.close(); abort(404)
+    c.execute("UPDATE content_moderation SET status='visible',reason=?,action_by=?,updated_at=? WHERE content_type=? AND content_id=?",("Restored by staff",actor["id"],now(),content_type,content_id))
+    c.execute("INSERT INTO moderation_actions(report_id,actor_id,content_type,content_id,action,reason,created_at) VALUES(NULL,?,?,?,?,?,?)",(actor["id"],content_type,content_id,"restore","Restored by staff",now()))
+    c.commit(); c.close(); flash("Content restored successfully.","success"); return redirect(url_for("staff_moderation_queue"))
+
+
+@app.route("/staff/moderation/history")
+def staff_moderation_history():
+    gate = require_staff_role({"super_admin", "admin"})
+    if gate: return gate
+    c=db(); rows=c.execute("SELECT a.*,u.name AS actor_name FROM moderation_actions a JOIN users u ON u.id=a.actor_id ORDER BY a.id DESC LIMIT 200").fetchall(); c.close()
+    return render_template("staff_moderation_history.html", actions=rows)
+
+
+@app.route("/staff/admin")
+def staff_admin_dashboard():
+    gate = require_staff_role({"super_admin", "admin"})
+    if gate:
+        return gate
+    user = current_user()
+    c=db(); pending=c.execute("SELECT COUNT(*) AS n FROM content_reports WHERE status='pending'").fetchone()["n"]; hidden=c.execute("SELECT COUNT(*) AS n FROM content_moderation WHERE status='hidden'").fetchone()["n"]; c.close()
+    return render_template("staff_admin_dashboard.html", staff_role=user["role"], pending_reports=pending, hidden_content=hidden)
+
+
+@app.route("/staff/moderator")
+def staff_moderator_dashboard():
+    gate = require_staff_role({"super_admin", "admin", "moderator"})
+    if gate:
+        return gate
+    user = current_user()
+    c=db(); pending=c.execute("SELECT COUNT(*) AS n FROM content_reports WHERE status='pending'").fetchone()["n"]; c.close()
+    return render_template("staff_moderator_dashboard.html", staff_role=user["role"], pending_reports=pending)
+
 
 @app.route("/about")
 def about():return render_template("about.html")

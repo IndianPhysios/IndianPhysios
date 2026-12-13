@@ -105,6 +105,18 @@
                 {% endif %}
             </a>
 
+            {% if current_user['role'] in ['super_admin', 'admin'] %}
+            <a href="{{ url_for('staff_admin_dashboard') }}">
+                <span class="nav-icon">⚙</span>
+                <span>Admin Dashboard</span>
+            </a>
+            {% endif %}
+            {% if current_user['role'] in ['super_admin', 'moderator'] %}
+            <a href="{{ url_for('staff_moderator_dashboard') }}">
+                <span class="nav-icon">⚑</span>
+                <span>Moderator Dashboard</span>
+            </a>
+            {% endif %}
             <a href="{{ url_for('logout') }}">
                 <span class="nav-icon">↪</span>
                 <span>Logout</span>

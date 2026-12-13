@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="container">
+    <h1>Moderator Dashboard</h1>
+    <p>Staff role: <strong>{{ staff_role|replace('_', ' ')|title }}</strong></p>
+    <p>Review reported content and handle moderation tasks.</p>
+    <p>Moderators can review reports and hide inappropriate content. They cannot manage user accounts or staff roles.</p>
+</div>
+{% endblock %}
