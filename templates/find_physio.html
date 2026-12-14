@@ -135,13 +135,14 @@
 
             {% if user.photo %}
                 <img
-                    src="{{ user.photo }}"
+                    src="{{ url_for('profile_media', user_id=user.id) }}"
                     alt="{{ user.name }}"
                     style="width:80px;height:80px;border-radius:50%;object-fit:cover;"
                 >
             {% endif %}
 
             <h3>{{ user.name }}</h3>
+            {% if user.verified_physio %}<p class="verified-badge">✔ Verified physiotherapist</p>{% endif %}
 
             {% if user.specialization %}
                 <p><strong>Specialization:</strong> {{ user.specialization }}</p>

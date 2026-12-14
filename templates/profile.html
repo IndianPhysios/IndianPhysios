@@ -242,15 +242,16 @@
                         
                     </div>
 
-                    {% if user.website %}
+                    {% set site = user.website|safe_url %}
+                    {% if site %}
                     <div class="detail-row">
                         <span class="detail-icon">↗</span>
                         <span class="detail-label">Website</span>
                         <strong>
-                            <a href="{{user.website}}"
+                            <a href="{{site}}"
                                target="_blank"
-                               rel="noopener">
-                                {{user.website}}
+                               rel="noopener nofollow ugc">
+                                {{site}}
                             </a>
                         </strong>
                     </div>

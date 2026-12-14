@@ -60,6 +60,10 @@
             >
         </label>
 
+        <div class="hp-field" aria-hidden="true" style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden;">
+            <label>Leave this field empty<input type="text" name="website_url" tabindex="-1" autocomplete="off"></label>
+        </div>
+
         <label>
             Message
             <textarea
@@ -70,6 +74,8 @@
                 placeholder="Write your message..."
             >{{ request.form.get('body', '') }}</textarea>
         </label>
+
+        <p class="muted" style="font-size:0.9em;">Please don't include sensitive medical records. Your name, email and message are shared only with this physiotherapist. See our <a href="{{ url_for('privacy') }}">Privacy Policy</a>.</p>
 
         <div style="margin-top:20px;">
 

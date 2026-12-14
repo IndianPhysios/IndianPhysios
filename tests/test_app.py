@@ -1,0 +1,280 @@
+import importlib
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+
+@pytest.fixture()
+def appmod(tmp_path, monkeypatch):
+    monkeypatch.setenv("SQLITE_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("ADMIN_EMAIL", "owner@example.com")
+    for var in ("DATABASE_URL", "RENDER", "FLASK_ENV", "BREVO_API_KEY", "BREVO_FROM_EMAIL", "SMTP_HOST", "TRUST_PROXY_HEADERS"):
+        monkeypatch.delenv(var, raising=False)
+    if "app" in sys.modules:
+        mod = importlib.reload(sys.modules["app"])
+    else:
+        mod = importlib.import_module("app")
+    mod.app.config["TESTING"] = True
+    mod._rate.clear()
+    sent = []
+    monkeypatch.setattr(mod, "send_email", lambda to, subject, body: sent.append((to, subject, body)) or True)
+    mod.sent_emails = sent
+    return mod
+
+
+@pytest.fixture()
+def client(appmod):
+    return appmod.app.test_client()
+
+
+def add_user(mod, email, name="Test Physio", verified_email=1, verified_physio=0, disabled=0, role="user",
+             state="Gujarat", city="Anand", photo=True, website=""):
+    c = mod.db()
+    cur = c.execute(
+        "INSERT INTO users(name,email,password_hash,state,city,pincode,verified_email,verified_physio,disabled,role,photo,photo_data,photo_mime,website,created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (name, email, mod.generate_password_hash("correct horse battery"), state, city, "388001", verified_email,
+         verified_physio, disabled, role, "user_x.jpeg" if photo else "", b"\xff\xd8\xff-jpeg" if photo else None,
+         "image/jpeg" if photo else "", website, mod.now()),
+    )
+    c.commit()
+    uid = cur.lastrowid
+    c.close()
+    return uid
+
+
+def csrf(client):
+    client.get("/login")
+    with client.session_transaction() as s:
+        return s["csrf"]
+
+
+def login_as(client, uid):
+    with client.session_transaction() as s:
+        s["user_id"] = uid
+        s["csrf"] = "t"
+    return "t"
+
+
+# --- Profile photos -------------------------------------------------------
+
+def test_find_physio_uses_photo_route_and_photo_is_public(appmod, client):
+    uid = add_user(appmod, "a@example.com")
+    html = client.get("/find-physio?state=Gujarat").get_data(as_text=True)
+    assert f"/media/profile/{uid}" in html
+    assert 'src="user_x.jpeg"' not in html
+    r = client.get(f"/media/profile/{uid}")
+    assert r.status_code == 200 and r.mimetype == "image/jpeg"
+
+
+def test_public_profile_uses_photo_route(appmod, client):
+    uid = add_user(appmod, "a@example.com")
+    html = client.get(f"/public-physio/{uid}").get_data(as_text=True)
+    assert f"/media/profile/{uid}" in html
+
+
+def test_photo_hidden_for_disabled_or_unverified(appmod, client):
+    disabled = add_user(appmod, "d@example.com", disabled=1)
+    unverified = add_user(appmod, "u@example.com", verified_email=0)
+    assert client.get(f"/media/profile/{disabled}").status_code == 404
+    assert client.get(f"/media/profile/{unverified}").status_code == 404
+    login_as(client, unverified)
+    assert client.get(f"/media/profile/{unverified}").status_code == 200  # owner can still see own photo
+
+
+# --- Admin / roles ---------------------------------------------------------
+
+def test_admin_email_owner_is_super_admin(appmod, client):
+    uid = add_user(appmod, "Owner@Example.com", role="user")
+    login_as(client, uid)
+    assert client.get("/admin").status_code == 200
+    assert client.get("/staff/admin").status_code == 200
+    assert client.get("/staff/moderation").status_code == 200
+
+
+def test_regular_user_cannot_reach_admin(appmod, client):
+    uid = add_user(appmod, "someone@example.com")
+    login_as(client, uid)
+    assert client.get("/admin").status_code == 403
+    assert client.get("/staff/admin").status_code == 403
+
+
+def test_role_admin_can_reach_admin(appmod, client):
+    uid = add_user(appmod, "staff@example.com", role="admin")
+    login_as(client, uid)
+    assert client.get("/admin").status_code == 200
+
+
+def test_verify_is_audited(appmod, client):
+    owner = add_user(appmod, "owner@example.com")
+    target = add_user(appmod, "t@example.com")
+    token = login_as(client, owner)
+    client.post(f"/admin/verify/{target}", data={"csrf_token": token})
+    c = appmod.db()
+    assert c.execute("SELECT verified_physio FROM users WHERE id=?", (target,)).fetchone()["verified_physio"] == 1
+    assert c.execute("SELECT COUNT(*) AS n FROM admin_audit_log WHERE action='verified_physio'").fetchone()["n"] == 1
+    c.close()
+
+
+# --- Website field --------------------------------------------------------
+
+@pytest.mark.parametrize("value,expected", [
+    ("https://clinic.example", "https://clinic.example"),
+    ("clinic.example/about", "https://clinic.example/about"),
+    ("javascript:alert(1)", ""),
+    ("JaVaScRiPt:alert(1)", ""),
+    ("data:text/html,hi", ""),
+    ("http://x\" onmouseover=1", ""),
+    ("", ""),
+])
+def test_safe_website(appmod, value, expected):
+    assert appmod.safe_website(value) == expected
+
+
+def test_existing_javascript_website_not_rendered(appmod, client):
+    uid = add_user(appmod, "a@example.com", website="javascript:alert(1)")
+    html = client.get(f"/public-physio/{uid}").get_data(as_text=True)
+    assert "javascript:alert" not in html
+
+
+def test_edit_profile_rejects_javascript_website(appmod, client):
+    uid = add_user(appmod, "a@example.com")
+    token = login_as(client, uid)
+    client.post("/profile/edit", data={"csrf_token": token, "name": "A", "pincode": "388001", "website": "javascript:alert(1)"})
+    c = appmod.db()
+    assert c.execute("SELECT website FROM users WHERE id=?", (uid,)).fetchone()["website"] == ""
+    c.close()
+
+
+def test_edit_profile_normalizes_location(appmod, client):
+    uid = add_user(appmod, "a@example.com")
+    token = login_as(client, uid)
+    client.post("/profile/edit", data={"csrf_token": token, "name": " A ", "pincode": "388001", "state": " gujrat ", "city": "Anand  "})
+    c = appmod.db()
+    row = c.execute("SELECT state, city, name FROM users WHERE id=?", (uid,)).fetchone()
+    c.close()
+    assert (row["state"], row["city"], row["name"]) == ("Gujarat", "Anand", "A")
+
+
+# --- Rate limit IP -----------------------------------------------------------
+
+def test_client_ip_uses_cloudflare_header_in_production(appmod, monkeypatch):
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "1")
+    with appmod.app.test_request_context("/", headers={"CF-Connecting-IP": "203.0.113.9", "X-Forwarded-For": "1.2.3.4, 10.0.0.1"}, environ_base={"REMOTE_ADDR": "127.0.0.1"}):
+        assert appmod.client_ip() == "203.0.113.9"
+
+
+def test_client_ip_ignores_headers_locally(appmod):
+    with appmod.app.test_request_context("/", headers={"CF-Connecting-IP": "203.0.113.9"}, environ_base={"REMOTE_ADDR": "127.0.0.1"}):
+        assert appmod.client_ip() == "127.0.0.1"
+
+
+# --- Patient messages ---------------------------------------------------------
+
+def _send(client, uid, token, **extra):
+    data = {"csrf_token": token, "patient_name": "Pat", "patient_email": "pat@example.com", "body": "My knee hurts"}
+    data.update(extra)
+    return client.post(f"/patient-message/{uid}", data=data)
+
+
+def inquiry_count(mod):
+    c = mod.db()
+    n = c.execute("SELECT COUNT(*) AS n FROM patient_inquiries").fetchone()["n"]
+    c.close()
+    return n
+
+
+def test_patient_message_saved_and_physio_emailed_without_health_details(appmod, client):
+    uid = add_user(appmod, "physio@example.com")
+    token = csrf(client)
+    assert _send(client, uid, token).status_code == 302
+    assert inquiry_count(appmod) == 1
+    assert len(appmod.sent_emails) == 1
+    to, subject, body = appmod.sent_emails[0]
+    assert to == "physio@example.com"
+    assert "knee" not in body
+
+
+def test_patient_message_duplicate_is_ignored(appmod, client):
+    uid = add_user(appmod, "physio@example.com")
+    token = csrf(client)
+    _send(client, uid, token)
+    _send(client, uid, token)
+    assert inquiry_count(appmod) == 1
+
+
+def test_patient_message_honeypot(appmod, client):
+    uid = add_user(appmod, "physio@example.com")
+    token = csrf(client)
+    _send(client, uid, token, website_url="http://spam.example")
+    assert inquiry_count(appmod) == 0
+    assert appmod.sent_emails == []
+
+
+# --- Search, verification, pages ------------------------------------------------
+
+def test_verified_physio_badge_and_ordering(appmod, client):
+    add_user(appmod, "a@example.com", name="Aaron", verified_physio=0)
+    add_user(appmod, "z@example.com", name="Zara", verified_physio=1)
+    html = client.get("/find-physio?state=Gujarat").get_data(as_text=True)
+    assert "Verified physiotherapist" in html
+    assert html.index("Zara") < html.index("Aaron")
+
+
+def test_register_normalizes_state(appmod, client):
+    token = csrf(client)
+    client.post("/register", data={"csrf_token": token, "name": "N", "email": "n@example.com", "password": "longenough1",
+                                   "pincode": "388001", "state": "Gujrat", "city": " Himatnagar "})
+    c = appmod.db()
+    row = c.execute("SELECT state, city FROM users WHERE email='n@example.com'").fetchone()
+    c.close()
+    assert (row["state"], row["city"]) == ("Gujarat", "Himatnagar")
+
+
+def test_resend_verification_sends_new_link(appmod, client):
+    add_user(appmod, "new@example.com", verified_email=0)
+    token = csrf(client)
+    client.post("/resend-verification", data={"csrf_token": token, "email": "new@example.com"})
+    assert len(appmod.sent_emails) == 1 and "/verify/" in appmod.sent_emails[0][2]
+
+
+def test_resend_verification_skips_verified_and_unknown(appmod, client):
+    add_user(appmod, "done@example.com", verified_email=1)
+    token = csrf(client)
+    client.post("/resend-verification", data={"csrf_token": token, "email": "done@example.com"})
+    client.post("/resend-verification", data={"csrf_token": token, "email": "nobody@example.com"})
+    assert appmod.sent_emails == []
+
+
+@pytest.mark.parametrize("path", ["/privacy", "/terms", "/robots.txt", "/sitemap.xml", "/resend-verification", "/static/favicon.svg"])
+def test_new_pages_exist(client, path):
+    assert client.get(path).status_code == 200
+
+
+def test_styled_404(client):
+    r = client.get("/definitely-missing")
+    assert r.status_code == 404
+    assert "Page not found" in r.get_data(as_text=True)
+
+
+def test_security_headers(client):
+    r = client.get("/")
+    assert "frame-ancestors" in r.headers["Content-Security-Policy"]
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_reset_password_requires_ten_characters(appmod, client):
+    uid = add_user(appmod, "r@example.com")
+    c = appmod.db()
+    c.execute("INSERT INTO password_reset_tokens(user_id,token,expires_at) VALUES(?,?,?)", (uid, "tok", "2999-01-01T00:00:00"))
+    c.commit(); c.close()
+    token = csrf(client)
+    client.post("/reset-password/tok", data={"csrf_token": token, "password": "short123", "confirm_password": "short123"})
+    c = appmod.db()
+    assert c.execute("SELECT COUNT(*) AS n FROM password_reset_tokens").fetchone()["n"] == 1  # not used
+    c.close()

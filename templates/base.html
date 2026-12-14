@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}Indian Physios{% endblock %}</title>
+<meta name="description" content="{% block description %}Indian Physios is a free professional network for physiotherapists across India. Patients can find qualified physiotherapists by city, PIN code and specialization.{% endblock %}">
+<link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
 <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}">
 </head>
 
@@ -205,6 +207,8 @@ function toggleMobileMenu(button) {
       <a href="{{url_for('jobs')}}">Jobs</a>
       <a href="{{url_for('events')}}">Events</a>
       <a href="{{url_for('home')}}">Home</a>
+      <a href="{{url_for('privacy')}}">Privacy Policy</a>
+      <a href="{{url_for('terms')}}">Terms of Use</a>
     </div>
 
     <div class="footer-contact">
