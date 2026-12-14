@@ -278,3 +278,18 @@ def test_reset_password_requires_ten_characters(appmod, client):
     c = appmod.db()
     assert c.execute("SELECT COUNT(*) AS n FROM password_reset_tokens").fetchone()["n"] == 1  # not used
     c.close()
+
+
+# --- Staff accounts are not listed to patients -----------------------------------
+
+def test_owner_and_staff_hidden_from_patient_search(appmod, client):
+    owner = add_user(appmod, "owner@example.com", name="Owner Admin")
+    mod_id = add_user(appmod, "mod@example.com", name="Mod Person", role="moderator")
+    physio = add_user(appmod, "p@example.com", name="Real Physio")
+    html = client.get("/find-physio?state=Gujarat").get_data(as_text=True)
+    assert "Real Physio" in html
+    assert "Owner Admin" not in html and "Mod Person" not in html
+    assert client.get(f"/public-physio/{owner}").status_code == 404
+    assert client.get(f"/public-physio/{mod_id}").status_code == 404
+    assert client.get(f"/patient-message/{owner}").status_code == 404
+    assert client.get(f"/public-physio/{physio}").status_code == 200

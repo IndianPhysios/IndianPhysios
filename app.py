@@ -766,11 +766,15 @@ def find_physio():
     searched = any(criteria)
 
     if searched:
+        # Staff accounts (super admin, admin, moderator, and the ADMIN_EMAIL owner account)
+        # are not physiotherapist listings, so patients never see them.
         conditions = [
             "verified_email=1",
-            "disabled=0"
+            "disabled=0",
+            "COALESCE(users.role,'user') NOT IN ('super_admin','admin','moderator')",
+            "LOWER(users.email)<>?"
         ]
-        params = []
+        params = [admin_email()]
 
         search_fields = [
             ("name", name),
@@ -828,8 +832,9 @@ def public_physio(user_id):
                photo, bio, clinic, website, verified_physio
         FROM users
         WHERE id=? AND verified_email=1 AND disabled=0
+          AND COALESCE(role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(email)<>?
           AND COALESCE((SELECT status FROM content_moderation cm WHERE cm.content_type='profile' AND cm.content_id=users.id),'visible')='visible'
-    """, (user_id,)).fetchone()
+    """, (user_id, admin_email())).fetchone()
 
     c.close()
 
@@ -863,8 +868,9 @@ def patient_message(user_id):
         SELECT id, name, specialization, city, state
         FROM users
         WHERE id=? AND verified_email=1 AND disabled=0
+          AND COALESCE(role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(email)<>?
           AND COALESCE((SELECT status FROM content_moderation cm WHERE cm.content_type='profile' AND cm.content_id=users.id),'visible')='visible'
-    """, (user_id,)).fetchone()
+    """, (user_id, admin_email())).fetchone()
 
     c.close()
 
