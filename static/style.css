@@ -2664,3 +2664,15 @@ body {
         margin: 0 !important;
     }
 }
+
+/* Verified physiotherapist badge */
+.verified-badge {
+    display: inline-block;
+    margin: 4px 0 8px;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: #e7f6ec;
+    color: #1f6b3a;
+    font-size: 0.85em;
+    font-weight: 600;
+}

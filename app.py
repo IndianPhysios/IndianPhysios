@@ -9,10 +9,11 @@ from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, flash, abort, send_file
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
+from urllib.parse import urlparse
 from io import BytesIO
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-DB = os.path.join(BASE, "indian_physios.db")
+DB = os.environ.get("SQLITE_PATH") or os.path.join(BASE, "indian_physios.db")
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 IS_PRODUCTION = os.environ.get("FLASK_ENV", "").lower() == "production" or bool(os.environ.get("RENDER"))
 PORT = int(os.environ.get("PORT", "5050"))
@@ -186,10 +187,49 @@ def sync_existing_photos():
 def now(): return datetime.utcnow().isoformat(timespec="seconds")
 def make_token(): return secrets.token_urlsafe(32)
 def valid_pincode(v): return bool(re.fullmatch(r"[0-9]{6}", v or ""))
+def safe_website(value):
+    # Only plain http(s) links may be saved or rendered; blocks javascript:, data: and similar.
+    value = (value or "").strip()
+    if not value:
+        return ""
+    if "://" not in value and not value.lower().startswith(("javascript:", "data:", "vbscript:")):
+        value = "https://" + value
+    parsed = urlparse(value)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or any(ch in value for ch in "\"<> "):
+        return ""
+    return value[:300]
+
+INDIAN_STATES = ["Andaman and Nicobar Islands","Andhra Pradesh","Arunachal Pradesh","Assam","Bihar","Chandigarh","Chhattisgarh","Dadra and Nagar Haveli and Daman and Diu","Delhi","Goa","Gujarat","Haryana","Himachal Pradesh","Jammu and Kashmir","Jharkhand","Karnataka","Kerala","Ladakh","Lakshadweep","Madhya Pradesh","Maharashtra","Manipur","Meghalaya","Mizoram","Nagaland","Odisha","Puducherry","Punjab","Rajasthan","Sikkim","Tamil Nadu","Telangana","Tripura","Uttar Pradesh","Uttarakhand","West Bengal"]
+STATE_ALIASES = {"gujrat":"Gujarat","gujarath":"Gujarat","maharastra":"Maharashtra","orissa":"Odisha","pondicherry":"Puducherry","new delhi":"Delhi","nct of delhi":"Delhi","uttaranchal":"Uttarakhand","tamilnadu":"Tamil Nadu","up":"Uttar Pradesh","mp":"Madhya Pradesh","wb":"West Bengal","j&k":"Jammu and Kashmir"}
+
+def clean_text(value, limit=120):
+    return re.sub(r"\s+", " ", (value or "")).strip()[:limit]
+
+def normalize_state(value):
+    v = clean_text(value)
+    key = v.lower()
+    for st in INDIAN_STATES:
+        if st.lower() == key:
+            return st
+    return STATE_ALIASES.get(key, v)
+
 def allowed_file(filename): return "." in filename and filename.rsplit(".",1)[1].lower() in ALLOWED_EXTENSIONS
 
 # Lightweight rate limiting suitable for the free single-instance launch.
 _rate = {}
+def client_ip():
+    # Render sits behind Cloudflare, so request.remote_addr is always the local proxy (127.0.0.1).
+    # Cloudflare overwrites CF-Connecting-IP on every request, so clients cannot spoof it.
+    # X-Forwarded-For is only a fallback: Render appends to it, so its first entry can be spoofed.
+    if IS_PRODUCTION or os.environ.get("TRUST_PROXY_HEADERS"):
+        cf = request.headers.get("CF-Connecting-IP", "").strip()
+        if cf:
+            return cf
+        xff = [p.strip() for p in request.headers.get("X-Forwarded-For", "").split(",") if p.strip()]
+        if xff:
+            return xff[0]
+    return request.remote_addr or "unknown"
+
 def rate_limit(key, limit, window):
     current = datetime.utcnow().timestamp(); bucket = _rate.get(key, [])
     bucket = [t for t in bucket if current - t < window]
@@ -218,9 +258,16 @@ def security_headers(response):
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; "
+        "form-action 'self'; frame-ancestors 'self'"
+    )
     if IS_PRODUCTION:
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
+
+app.add_template_filter(safe_website, "safe_url")
 
 @app.context_processor
 def inject():
@@ -234,15 +281,24 @@ def inject():
         c.close()
     return {"current_user":u,"unread_messages":unread,"unread_notifications":unread_notifications,"csrf_token":csrf_value()}
 
+def admin_email():
+    return os.environ.get("ADMIN_EMAIL", "").strip().lower()
+
 def current_user():
     uid=session.get("user_id")
     if not uid: return None
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(uid,)).fetchone(); c.close(); return u
+    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(uid,)).fetchone(); c.close()
+    if not u: return None
+    u = dict(u)
+    # The owner account named by ADMIN_EMAIL is always treated as super admin, so the staff
+    # pages work without anyone editing the role column by hand.
+    if admin_email() and (u.get("email") or "").lower() == admin_email():
+        u["role"] = "super_admin"
+    return u
 
 def is_admin():
     u = current_user()
-    admin_email = os.environ.get("ADMIN_EMAIL", "").strip().lower()
-    return bool(u and admin_email and u["email"].lower() == admin_email)
+    return bool(u and not u.get("disabled") and u.get("role") in ("super_admin", "admin"))
 
 def require_admin():
     if not is_admin():
@@ -329,12 +385,12 @@ def home():
 @app.route("/register",methods=["GET","POST"])
 def register():
     if request.method=="POST":
-        if not rate_limit("register:"+request.remote_addr,5,3600): flash("Too many registration attempts. Please try again later.","error"); return redirect(url_for("register"))
-        name=request.form.get("name","").strip(); email=request.form.get("email","").strip().lower(); password=request.form.get("password",""); pincode=request.form.get("pincode","").strip()
+        if not rate_limit("register:"+client_ip(),5,3600): flash("Too many registration attempts. Please try again later.","error"); return redirect(url_for("register"))
+        name=clean_text(request.form.get("name","")); email=request.form.get("email","").strip().lower(); password=request.form.get("password",""); pincode=request.form.get("pincode","").strip()
         if not name or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email) or len(password)<10 or not valid_pincode(pincode): flash("Please provide a valid email, a password of at least 10 characters, and a valid 6-digit PIN code.","error"); return redirect(url_for("register"))
         c=db()
         try:
-            cur=c.execute("INSERT INTO users (name,email,password_hash,phone,qualification,specialization,state,city,pincode,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",(name,email,generate_password_hash(password,method="pbkdf2:sha256:600000"),request.form.get("phone",""),request.form.get("qualification",""),request.form.get("specialization",""),request.form.get("state",""),request.form.get("city",""),pincode,now()))
+            cur=c.execute("INSERT INTO users (name,email,password_hash,phone,qualification,specialization,state,city,pincode,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",(name,email,generate_password_hash(password,method="pbkdf2:sha256:600000"),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,now()))
             uid=cur.lastrowid; token=make_token(); expires=(datetime.utcnow()+timedelta(hours=24)).isoformat(); c.execute("INSERT INTO verification_tokens(user_id,token,expires_at) VALUES(?,?,?)",(uid,token,expires)); c.commit()
         except (sqlite3.IntegrityError, UniqueViolation):
             c.rollback(); c.close(); flash("An account with this email already exists.","error"); return redirect(url_for("register"))
@@ -357,10 +413,10 @@ def verify_email(token):
 @app.route("/login",methods=["GET","POST"])
 def login():
     if request.method=="POST":
-        if not rate_limit("login:"+request.remote_addr,10,900): flash("Too many login attempts. Please wait 15 minutes and try again.","error"); return redirect(url_for("login"))
+        if not rate_limit("login:"+client_ip(),10,900): flash("Too many login attempts. Please wait 15 minutes and try again.","error"); return redirect(url_for("login"))
         email=request.form.get("email","").strip().lower(); password=request.form.get("password",""); c=db(); u=c.execute("SELECT * FROM users WHERE email=?",(email,)).fetchone(); c.close()
         if not u or not check_password_hash(u["password_hash"],password): flash("Invalid email or password.","error"); return redirect(url_for("login"))
-        if not u["verified_email"]: flash("Please verify your email first.","error"); return redirect(url_for("login"))
+        if not u["verified_email"]: flash("Please verify your email first. Didn't get the email? Use \"Resend verification email\" below.","error"); return redirect(url_for("login"))
         if u["disabled"]: flash("This account has been disabled. Please contact Indian Physios support.","error"); return redirect(url_for("login"))
         session.clear(); session["user_id"]=u["id"]; return redirect(url_for("profile",user_id=u["id"]))
     return render_template("login.html")
@@ -368,7 +424,7 @@ def login():
 @app.route("/forgot-password", methods=["GET", "POST"])
 def forgot_password():
     if request.method == "POST":
-        if not rate_limit("forgot-password:" + request.remote_addr, 5, 3600):
+        if not rate_limit("forgot-password:" + client_ip(), 5, 3600):
             flash("Too many password reset requests. Please wait and try again later.", "error")
             return redirect(url_for("forgot_password"))
 
@@ -463,9 +519,9 @@ def reset_password(token):
         password = request.form.get("password", "")
         confirm_password = request.form.get("confirm_password", "")
 
-        if len(password) < 8:
+        if len(password) < 10:
             c.close()
-            flash("Password must be at least 8 characters long.", "error")
+            flash("Password must be at least 10 characters long.", "error")
             return redirect(url_for("reset_password", token=token))
 
         if password != confirm_password:
@@ -473,7 +529,7 @@ def reset_password(token):
             flash("Passwords do not match.", "error")
             return redirect(url_for("reset_password", token=token))
 
-        password_hash = generate_password_hash(password, method="pbkdf2:sha256")
+        password_hash = generate_password_hash(password, method="pbkdf2:sha256:600000")
 
         c.execute(
             "UPDATE users SET password_hash=? WHERE id=?",
@@ -507,6 +563,8 @@ def edit_profile():
     if request.method=="POST":
         name=request.form.get("name","").strip(); pincode=request.form.get("pincode","").strip()
         if not name or not valid_pincode(pincode): flash("Name and a valid 6-digit PIN code are required.","error"); return redirect(url_for("edit_profile"))
+        raw_website=request.form.get("website","").strip(); website=safe_website(raw_website)
+        if raw_website and not website: flash("Website must be a normal web address starting with http:// or https://.","error"); return redirect(url_for("edit_profile"))
         photo=u["photo"]; photo_data=u["photo_data"]; photo_mime=u["photo_mime"]
         uploaded=request.files.get("photo")
         if uploaded and uploaded.filename:
@@ -514,18 +572,19 @@ def edit_profile():
             data=uploaded.read()
             if len(data)>MAX_UPLOAD_BYTES: flash("Profile photo must be 2 MB or smaller.","error"); return redirect(url_for("edit_profile"))
             ext=uploaded.filename.rsplit(".",1)[1].lower(); photo=f"user_{u['id']}_{secrets.token_hex(8)}.{ext}"; photo_data=data; photo_mime={"jpg":"image/jpeg","jpeg":"image/jpeg","png":"image/png","webp":"image/webp"}[ext]
-        c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=?,photo_mime=? WHERE id=?",(name,request.form.get("phone","").strip(),request.form.get("qualification","").strip(),request.form.get("specialization","").strip(),request.form.get("state","").strip(),request.form.get("city","").strip(),pincode,request.form.get("bio","").strip(),request.form.get("clinic","").strip(),request.form.get("experience","").strip(),request.form.get("education","").strip(),request.form.get("website","").strip(),photo,photo_data,photo_mime,u["id"])); c.commit(); c.close(); flash("Profile updated successfully.","success"); return redirect(url_for("profile",user_id=u["id"]))
+        c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=?,photo_mime=? WHERE id=?",(clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,u["id"])); c.commit(); c.close(); flash("Profile updated successfully.","success"); return redirect(url_for("profile",user_id=u["id"]))
     return render_template("edit_profile.html",user=u)
 
 @app.route("/media/profile/<int:user_id>")
 def profile_media(user_id):
-    login_redirect = require_login()
-    if login_redirect:
-        return login_redirect
-    c=db(); u=c.execute("SELECT photo_data,photo_mime FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
+    # Public, because Find a Physio and public profiles are shown to logged-out patients.
+    # Photos of unverified, disabled or hidden profiles are only shown to the owner and staff.
+    c=db(); u=c.execute("SELECT photo_data,photo_mime,verified_email,disabled FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
     viewer=current_user()
-    if moderation_status("profile", user_id) == "hidden" and (not viewer or viewer["role"] not in STAFF_ROLES) and (not viewer or viewer["id"] != user_id): abort(404)
-    if not u or not u["photo_data"]: abort(404)
+    privileged = bool(viewer and (viewer["id"] == user_id or viewer["role"] in STAFF_ROLES))
+    if not u: abort(404)
+    if not privileged and (not u["verified_email"] or u["disabled"] or moderation_status("profile", user_id) == "hidden"): abort(404)
+    if not u["photo_data"]: abort(404)
     return send_file(BytesIO(bytes(u["photo_data"])),mimetype=u["photo_mime"] or "image/jpeg",max_age=86400)
 
 @app.route("/dashboard")
@@ -742,11 +801,12 @@ def find_physio():
                 city,
                 state,
                 pincode,
-                photo
+                photo,
+                verified_physio
             FROM users
             LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id
             WHERE COALESCE(cm.status,'visible')='visible' AND {' AND '.join(conditions)}
-            ORDER BY name
+            ORDER BY verified_physio DESC, name
         """
 
         users = c.execute(query, tuple(params)).fetchall()
@@ -765,7 +825,7 @@ def public_physio(user_id):
     user = c.execute("""
         SELECT id, name, specialization, education,
                experience, city, state, pincode,
-               photo, bio, clinic, website
+               photo, bio, clinic, website, verified_physio
         FROM users
         WHERE id=? AND verified_email=1 AND disabled=0
           AND COALESCE((SELECT status FROM content_moderation cm WHERE cm.content_type='profile' AND cm.content_id=users.id),'visible')='visible'
@@ -780,6 +840,20 @@ def public_physio(user_id):
         "public_physio.html",
         user=user
     )
+
+def notify_physio_of_inquiry(recipient):
+    # Tell the physio a patient wrote, without putting the patient's health details in the email.
+    if not recipient:
+        return
+    link = (APP_BASE_URL or request.host_url.rstrip("/")) + url_for("messages")
+    try:
+        send_email(
+            recipient["email"],
+            "New patient message on Indian Physios",
+            f"Hello {recipient['name']},\n\nA patient has sent you a message through your Indian Physios profile.\n\nLog in to read and reply:\n{link}\n\nIndian Physios",
+        )
+    except Exception as e:
+        app.logger.exception(e)
 
 @app.route("/patient-message/<int:user_id>", methods=["GET", "POST"])
 def patient_message(user_id):
@@ -815,14 +889,28 @@ def patient_message(user_id):
             return render_template("patient_message.html", physio=physio)
 
         if not rate_limit(
-            f"patient_message:{request.remote_addr}",
+            f"patient_message:{client_ip()}",
             5,
             3600
-        ):
+        ) or not rate_limit(f"patient_message_to:{physio['id']}", 20, 3600):
             flash("Too many messages. Please try again later.", "error")
             return render_template("patient_message.html", physio=physio)
 
+        if request.form.get("website_url", "").strip():
+            # Honeypot field that real visitors never see; pretend success so bots learn nothing.
+            flash("Your message has been sent to the physiotherapist.", "success")
+            return redirect(url_for("public_physio", user_id=physio["id"]))
+
         c = db()
+        since = (datetime.utcnow() - timedelta(minutes=10)).isoformat(timespec="seconds")
+        duplicate = c.execute("""
+            SELECT id FROM patient_inquiries
+            WHERE physio_id=? AND LOWER(patient_email)=LOWER(?) AND body=? AND created_at>=?
+        """, (physio["id"], patient_email, body, since)).fetchone()
+        if duplicate:
+            c.close()
+            flash("Your message has been sent to the physiotherapist.", "success")
+            return redirect(url_for("public_physio", user_id=physio["id"]))
         c.execute("""
             INSERT INTO patient_inquiries
             (physio_id, patient_name, patient_email, body, created_at)
@@ -835,7 +923,10 @@ def patient_message(user_id):
             now()
         ))
         c.commit()
+        recipient = c.execute("SELECT email, name FROM users WHERE id=?", (physio["id"],)).fetchone()
         c.close()
+
+        notify_physio_of_inquiry(recipient)
 
         flash(
             "Your message has been sent to the physiotherapist.",
@@ -1113,6 +1204,8 @@ def admin_delete(user_id):
     )
 
     c.execute("DELETE FROM verification_tokens WHERE user_id=?",(user_id,))
+    c.execute("DELETE FROM password_reset_tokens WHERE user_id=?",(user_id,))
+    c.execute("DELETE FROM patient_inquiries WHERE physio_id=?",(user_id,))
     c.execute("DELETE FROM notifications WHERE user_id=?",(user_id,))
     c.execute("DELETE FROM messages WHERE sender_id=? OR receiver_id=?",(user_id,user_id))
     c.execute("DELETE FROM connections WHERE requester_id=? OR receiver_id=?",(user_id,user_id))
@@ -1131,7 +1224,10 @@ def admin_delete(user_id):
 @app.route("/admin/verify/<int:user_id>",methods=["POST"])
 def admin_verify(user_id):
     require_admin()
-    c=db();c.execute("UPDATE users SET verified_physio=1 WHERE id=?",(user_id,));c.commit();c.close();return redirect(url_for("admin"))
+    c=db();c.execute("UPDATE users SET verified_physio=1 WHERE id=?",(user_id,));c.commit();c.close()
+    audit_admin("verified_physio", user_id, "Marked as verified physiotherapist")
+    flash("Physiotherapist marked as verified.","success")
+    return redirect(url_for("admin"))
 
 def require_staff_role(allowed_roles):
     login_redirect = require_login()
@@ -1233,6 +1329,68 @@ def staff_moderator_dashboard():
 
 @app.route("/about")
 def about():return render_template("about.html")
+
+@app.route("/privacy")
+def privacy():return render_template("privacy.html")
+
+@app.route("/terms")
+def terms():return render_template("terms.html")
+
+@app.route("/resend-verification", methods=["GET", "POST"])
+def resend_verification():
+    if request.method == "POST":
+        if not rate_limit("resend-verification:" + client_ip(), 5, 3600):
+            flash("Too many requests. Please wait and try again later.", "error")
+            return redirect(url_for("resend_verification"))
+        email = request.form.get("email", "").strip().lower()
+        if email:
+            c = db()
+            u = c.execute("SELECT id, name, email, verified_email FROM users WHERE email=?", (email,)).fetchone()
+            if u and not u["verified_email"] and rate_limit("resend-verification-user:" + str(u["id"]), 3, 3600):
+                c.execute("DELETE FROM verification_tokens WHERE user_id=?", (u["id"],))
+                token = make_token(); expires = (datetime.utcnow() + timedelta(hours=24)).isoformat()
+                c.execute("INSERT INTO verification_tokens(user_id,token,expires_at) VALUES(?,?,?)", (u["id"], token, expires))
+                c.commit(); c.close()
+                link = verification_link(token)
+                try:
+                    send_email(u["email"], "Verify your Indian Physios account", f"Hello {u['name']},\n\nVerify your email by opening this link:\n{link}\n\nThis link expires in 24 hours.")
+                except Exception as e:
+                    app.logger.exception(e)
+            else:
+                c.close()
+        flash("If that account exists and is not verified yet, a new verification link has been sent.", "success")
+        return redirect(url_for("login"))
+    return render_template("resend_verification.html")
+
+@app.route("/favicon.ico")
+def favicon():
+    return redirect(url_for("static", filename="favicon.svg"), code=301)
+
+@app.route("/robots.txt")
+def robots_txt():
+    base = APP_BASE_URL or request.host_url.rstrip("/")
+    body = "User-agent: *\nDisallow: /admin\nDisallow: /staff/\nDisallow: /media/\nDisallow: /patient-message/\nSitemap: " + base + "/sitemap.xml\n"
+    return app.response_class(body, mimetype="text/plain")
+
+@app.route("/sitemap.xml")
+def sitemap_xml():
+    base = APP_BASE_URL or request.host_url.rstrip("/")
+    pages = ["/", "/about", "/find-physio", "/register", "/login", "/privacy", "/terms"]
+    urls = "".join(f"<url><loc>{base}{p}</loc></url>" for p in pages)
+    body = f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>'
+    return app.response_class(body, mimetype="application/xml")
+
+@app.errorhandler(403)
+def forbidden(e):
+    return render_template("error.html", code=403, title="Access denied", message="You don't have permission to open this page."), 403
+
+@app.errorhandler(404)
+def not_found(e):
+    return render_template("error.html", code=404, title="Page not found", message="The page you were looking for doesn't exist or has moved."), 404
+
+@app.errorhandler(500)
+def server_error(e):
+    return render_template("error.html", code=500, title="Something went wrong", message="Please try again in a moment."), 500
 
 init_db()
 

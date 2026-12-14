@@ -9,6 +9,7 @@
         <span class="pill">🩺 Physiotherapist Profile</span>
 
         <h1>{{ user.name }}</h1>
+        {% if user.verified_physio %}<p class="verified-badge">✔ Verified physiotherapist</p>{% endif %}
 
         {% if user.specialization %}
             <p><strong>{{ user.specialization }}</strong></p>
@@ -28,7 +29,7 @@
 
     {% if user.photo %}
         <img
-            src="{{ user.photo }}"
+            src="{{ url_for('profile_media', user_id=user.id) }}"
             alt="{{ user.name }}"
             style="width:120px;height:120px;border-radius:50%;object-fit:cover;margin-bottom:20px;"
         >
@@ -70,11 +71,12 @@
         <p>{{ user.bio }}</p>
     {% endif %}
 
-    {% if user.website %}
+    {% set site = user.website|safe_url %}
+    {% if site %}
         <p>
             <strong>Website:</strong>
-            <a href="{{ user.website }}" target="_blank" rel="noopener">
-                {{ user.website }}
+            <a href="{{ site }}" target="_blank" rel="noopener nofollow ugc">
+                {{ site }}
             </a>
         </p>
     {% endif %}

@@ -4,6 +4,12 @@
     <h1>Admin Dashboard</h1>
     <p>Staff role: <strong>{{ staff_role|replace('_', ' ')|title }}</strong></p>
     <p>Manage ordinary user accounts, approvals, reports and analytics.</p>
+    <p>Pending reports: <strong>{{ pending_reports }}</strong> · Hidden content: <strong>{{ hidden_content }}</strong></p>
+    <p>
+        <a class="btn" href="{{ url_for('admin') }}">Manage users (verify, disable, delete)</a>
+        <a class="btn" href="{{ url_for('staff_moderation_queue') }}">Moderation queue</a>
+        <a class="btn" href="{{ url_for('staff_moderation_history') }}">Moderation history</a>
+    </p>
     {% if staff_role == 'super_admin' %}
         <p><strong>Super Admin:</strong> Full staff management access.</p>
     {% endif %}

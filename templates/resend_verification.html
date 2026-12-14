@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Resend verification · Indian Physios{% endblock %}
+{% block content %}
+<div class="formbox narrow">
+    <h1>Resend verification email</h1>
+    <p class="muted">Enter the email you registered with and we'll send a new verification link.</p>
+    <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Email<input type="email" name="email" required autocomplete="email"></label>
+        <button class="btn" type="submit">Send new link</button>
+    </form>
+    <p class="muted"><a href="{{ url_for('login') }}">Back to login</a></p>
+</div>
+{% endblock %}
