@@ -67,10 +67,7 @@
     <section class="ia-physios ia-bleed" aria-labelledby="top-physios-title">
         <div class="ia-section">
             <div class="ia-row-head">
-                <div>
-                    <h2 id="top-physios-title">Top Physios</h2>
-                    <p class="ia-sub">MPT first, then BPT, ranked by years of experience after graduation. The list changes on every visit.</p>
-                </div>
+                <h2 id="top-physios-title">Top Physios</h2>
                 <div class="tp-controls">
                     <button type="button" class="tp-arrow" data-dir="-1" aria-label="Previous physios">&#8249;</button>
                     <button type="button" class="tp-arrow" data-dir="1" aria-label="Next physios">&#8250;</button>
@@ -84,7 +81,8 @@
                     <div class="ia-card-body">
                         <div class="tp-badges">
                             {% if p.degree %}<span class="tp-degree tp-degree-{{ p.degree_rank }}">{{ p.degree }}</span>{% endif %}
-                            {% if p.years is not none %}<span class="tp-years">{{ p.years }} yr{{ '' if p.years == 1 else 's' }} experience</span>{% endif %}
+                            {% if p.passed_label %}<span class="tp-years">{{ p.passed_label }}</span>{% endif %}
+                            {% if p.age %}<span class="tp-years">Age {{ p.age }}</span>{% endif %}
                         </div>
                         <h3>{{ p.name }}</h3>
                         {% if p.verified_physio %}<p class="ia-verified">Verified physiotherapist</p>{% endif %}
