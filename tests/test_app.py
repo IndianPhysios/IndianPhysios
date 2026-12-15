@@ -293,3 +293,14 @@ def test_owner_and_staff_hidden_from_patient_search(appmod, client):
     assert client.get(f"/public-physio/{mod_id}").status_code == 404
     assert client.get(f"/patient-message/{owner}").status_code == 404
     assert client.get(f"/public-physio/{physio}").status_code == 200
+
+
+def test_header_flag_and_footer_founder_contact(client):
+    html = client.get("/").get_data(as_text=True)
+    assert "images/flag-india.svg" in html
+    assert "Founder Name: Nij Patel (PT)" in html
+    assert "mailto:patelnij24@gmail.com" in html
+    assert "https://wa.me/916353157094" in html
+    r = client.get("/static/images/flag-india.svg")
+    assert r.status_code == 200
+    r.close()
