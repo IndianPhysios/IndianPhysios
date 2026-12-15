@@ -2802,6 +2802,8 @@ img.brand-flag {
     .fp-hero-inner { padding: 40px 18px; }
     .fp-hero-inner h1 { font-size: 34px; }
     .fp-hero-inner p { font-size: 16px; }
+}
+
 /* =========================================================
    UI REFRESH (Dec 2026): one consistent look for every page,
    matching the Idea A homepage. New classes use the ux- prefix.
