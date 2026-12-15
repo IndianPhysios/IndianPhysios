@@ -478,6 +478,74 @@ def test_cards_show_years_since_passing_and_age(client, appmod):
     assert "experience</span>" not in html and "ranked by years" not in html
 
 
+# --- UI refresh: shared header, filters and pages -------------------------
+
+def test_display_filters(appmod):
+    assert appmod.initials("Dr. Nij Patel") == "NP"
+    assert appmod.initials("riya") == "R"
+    assert appmod.initials("") == "?"
+    assert appmod.nice_date("2026-12-05T09:07:00") == "5 Dec 2026"
+    assert appmod.nice_date("2026-12-05T09:07:00", True) == "5 Dec 2026, 09:07"
+    assert appmod.nice_date("2027-01-18") == "18 Jan 2027"
+    assert appmod.nice_date("not a date") == "not a date"
+    assert appmod.time_ago(appmod.now()) == "just now"
+    assert appmod.time_ago("2020-01-02T00:00:00") == "2 Jan 2020"
+
+
+def _seed_content(mod, a, b):
+    c = mod.db()
+    c.execute("INSERT INTO connections(requester_id,receiver_id,status,created_at) VALUES(?,?,'accepted',?)", (a, b, NEW))
+    c.execute("INSERT INTO messages(sender_id,receiver_id,body,created_at) VALUES(?,?,?,?)", (b, a, "Hello from B", NEW))
+    c.execute("INSERT INTO posts(user_id,title,body,created_at) VALUES(?,?,?,?)", (b, "Post title", "Post body", NEW))
+    c.execute("INSERT INTO jobs(user_id,title,organization,city,description,created_at) VALUES(?,?,?,?,?,?)", (b, "Senior Physio", "Move Well", "Surat", "Details", NEW))
+    c.execute("INSERT INTO home_visits(user_id,location,diagnosis,physio_need,details,pincode,created_at) VALUES(?,?,?,?,?,?,?)", (b, "Adajan", "Stroke", "Neuro rehab", "Evenings", "395009", NEW))
+    c.execute("INSERT INTO events(user_id,title,location,event_date,description,created_at) VALUES(?,?,?,?,?,?)", (b, "Future Workshop", "Pune", "2999-01-18", "x", NEW))
+    c.execute("INSERT INTO events(user_id,title,location,event_date,description,created_at) VALUES(?,?,?,?,?,?)", (b, "Old Meetup", "Pune", "2001-01-18", "x", NEW))
+    c.commit(); c.close()
+
+
+def test_signed_in_pages_render_with_new_header(appmod, client):
+    a = add_user(appmod, "a@example.com", name="Dr. Asha Rao")
+    b = add_user(appmod, "b@example.com", name="Dr. Bina Shah", photo=False)
+    _seed_content(appmod, a, b)
+    login_as(client, a)
+    for path in ["/dashboard", "/directory", "/community", "/jobs", "/home-visits", "/events", "/connections",
+                 "/messages", f"/messages/{b}", "/notifications", f"/profile/{b}", "/about"]:
+        r = client.get(path)
+        assert r.status_code == 200, path
+        html = r.get_data(as_text=True)
+        assert 'class="ux-nav"' in html and 'class="ux-tabbar"' in html, path
+    html = client.get("/community").get_data(as_text=True)
+    assert "Post title" in html and 'class="ux-report"' in html  # report form is tucked into a menu
+    assert ">BS<" in html  # initials avatar for a member without a photo
+    thread = client.get(f"/messages/{b}").get_data(as_text=True)
+    assert "Hello from B" in thread and "ux-bubble" in thread
+
+
+def test_events_split_upcoming_and_past(appmod, client):
+    a = add_user(appmod, "a@example.com")
+    b = add_user(appmod, "b@example.com")
+    _seed_content(appmod, a, b)
+    login_as(client, a)
+    html = client.get("/events").get_data(as_text=True)
+    assert html.index("Upcoming") < html.index("Future Workshop") < html.index("Past events") < html.index("Old Meetup")
+
+
+def test_directory_city_and_state_filters(appmod, client):
+    add_user(appmod, "a@example.com", name="Anand Physio", city="Anand", state="Gujarat")
+    add_user(appmod, "p@example.com", name="Pune Physio", city="Pune", state="Maharashtra")
+    viewer = add_user(appmod, "v@example.com", name="Viewer", city="Delhi", state="Delhi")
+    login_as(client, viewer)
+    html = client.get("/directory?city=pune").get_data(as_text=True)
+    assert "Pune Physio" in html and "Anand Physio" not in html
+    html = client.get("/directory?state=Gujarat").get_data(as_text=True)
+    assert "Anand Physio" in html and "Pune Physio" not in html
+
+
+def test_logged_out_header_unchanged(client):
+    html = client.get("/").get_data(as_text=True)
+    assert "Join as a Physio" in html and 'class="ux-nav"' not in html and "ux-tabbar" not in html
+
 # --- Speed ----------------------------------------------------------------
 
 def test_static_urls_are_versioned_and_cached_long(appmod, client):
