@@ -1,4 +1,4 @@
-import os, re, secrets, sqlite3, smtplib, json, urllib.request, urllib.error
+import os, re, random, secrets, sqlite3, smtplib, json, urllib.request, urllib.error
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -104,6 +104,8 @@ def init_db():
         CREATE TABLE IF NOT EXISTS admin_audit_log (id BIGSERIAL PRIMARY KEY, admin_user_id BIGINT NOT NULL, action TEXT NOT NULL, target_user_id BIGINT, details TEXT, created_at TEXT NOT NULL);
         """)
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user'")
+        c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS graduation_year INTEGER")
+        c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS feature_on_home INTEGER NOT NULL DEFAULT 0")
     else:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, phone TEXT, qualification TEXT, specialization TEXT, state TEXT, city TEXT, pincode TEXT, registration_no TEXT, verified_email INTEGER DEFAULT 0, verified_physio INTEGER DEFAULT 0, disabled INTEGER DEFAULT 0, photo TEXT, photo_data BLOB, photo_mime TEXT, bio TEXT, clinic TEXT, experience TEXT, education TEXT, website TEXT, created_at TEXT NOT NULL);
@@ -122,7 +124,7 @@ def init_db():
         if "role" not in cols:
             c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
 
-        for col, definition in [("bio","TEXT"),("clinic","TEXT"),("experience","TEXT"),("education","TEXT"),("website","TEXT"),("photo","TEXT"),("photo_data","BLOB"),("photo_mime","TEXT"),("pincode","TEXT"),("disabled","INTEGER DEFAULT 0")]:
+        for col, definition in [("bio","TEXT"),("clinic","TEXT"),("experience","TEXT"),("education","TEXT"),("website","TEXT"),("photo","TEXT"),("photo_data","BLOB"),("photo_mime","TEXT"),("pincode","TEXT"),("disabled","INTEGER DEFAULT 0"),("graduation_year","INTEGER"),("feature_on_home","INTEGER NOT NULL DEFAULT 0")]:
             if col not in cols: c.execute(f"ALTER TABLE users ADD COLUMN {col} {definition}")
         hv_cols = {r["name"] for r in c.execute("PRAGMA table_info(home_visits)").fetchall()}
         if "pincode" not in hv_cols: c.execute("ALTER TABLE home_visits ADD COLUMN pincode TEXT NOT NULL DEFAULT ''")
@@ -214,6 +216,52 @@ def normalize_state(value):
     return STATE_ALIASES.get(key, v)
 
 def allowed_file(filename): return "." in filename and filename.rsplit(".",1)[1].lower() in ALLOWED_EXTENSIONS
+
+PHOTO_MIMES = {"jpg":"image/jpeg","jpeg":"image/jpeg","png":"image/png","webp":"image/webp"}
+
+def read_photo_upload(uploaded):
+    """Returns (data, mime, ext, error). data is None when nothing was uploaded."""
+    if not uploaded or not uploaded.filename: return None, None, None, None
+    if not allowed_file(uploaded.filename): return None, None, None, "Profile photo must be PNG, JPG, JPEG or WEBP."
+    data=uploaded.read()
+    if not data: return None, None, None, "Please choose a profile photo."
+    if len(data)>MAX_UPLOAD_BYTES: return None, None, None, "Profile photo must be 2 MB or smaller."
+    ext=uploaded.filename.rsplit(".",1)[1].lower()
+    return data, PHOTO_MIMES[ext], ext, None
+
+def parse_graduation_year(value):
+    """A BPT graduation year between 1960 and this year, or None."""
+    v=(value or "").strip()
+    if not re.fullmatch(r"\d{4}", v): return None
+    y=int(v)
+    return y if 1960 <= y <= datetime.utcnow().year else None
+
+def degree_rank(qualification):
+    """2 = MPT (master's), 1 = BPT, 0 = anything else. Used to order Top Physios."""
+    q=re.sub(r"[\s.]", "", (qualification or "")).upper()
+    if "MPT" in q or "MASTER" in q: return 2
+    if "BPT" in q or "BACHELOR" in q: return 1
+    return 0
+
+def years_after_graduation(user):
+    """Years of experience after graduation: from graduation_year, else the first number in the free-text experience field."""
+    y=user["graduation_year"] if "graduation_year" in user.keys() else None
+    if y:
+        try: return max(0, datetime.utcnow().year-int(y))
+        except (TypeError, ValueError): pass
+    m=re.search(r"\d+", user["experience"] or "")
+    return int(m.group()) if m else None
+
+def featured_missing(user):
+    """What a physio still needs before they can be shown in Top Physios on the homepage."""
+    missing=[]
+    if not (user["photo"] or "").strip(): missing.append("a profile photo")
+    if not (user["specialization"] or "").strip(): missing.append("your specialization")
+    if not (user["city"] or "").strip(): missing.append("your city")
+    if years_after_graduation(user) is None: missing.append("your graduation year (for experience)")
+    return missing
+
+TOP_PHYSIOS_LIMIT = 12
 
 # Lightweight rate limiting suitable for the free single-instance launch.
 _rate = {}
@@ -381,12 +429,25 @@ def verification_link(token):
 @app.route("/")
 def home():
     c=db(); counts={k:c.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"] for k,t in [("physios","users"),("jobs","jobs"),("events","events"),("home_visits","home_visits")]}
-    # A few real physiotherapist profiles (with a photo) to show on the homepage. Staff accounts are never listed.
-    featured=c.execute("""SELECT users.id,users.name,users.specialization,users.experience,users.city,users.state,users.verified_physio FROM users
+    # Top Physios: only physios who opted in (feature_on_home) and have a complete profile. Staff accounts are never listed.
+    rows=c.execute("""SELECT users.id,users.name,users.qualification,users.specialization,users.experience,users.graduation_year,
+        users.city,users.state,users.verified_physio,users.photo FROM users
         LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id
         WHERE COALESCE(cm.status,'visible')='visible' AND users.verified_email=1 AND users.disabled=0
         AND COALESCE(users.role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(users.email)<>?
-        AND COALESCE(users.photo,'')<>'' ORDER BY users.verified_physio DESC, users.id DESC LIMIT 3""",(admin_email(),)).fetchall()
+        AND users.feature_on_home=1 AND COALESCE(users.photo,'')<>''
+        AND COALESCE(users.specialization,'')<>'' AND COALESCE(users.city,'')<>''""",(admin_email(),)).fetchall()
+    eligible=[]
+    for r in rows:
+        if featured_missing(r): continue
+        p=dict(r); p["degree_rank"]=degree_rank(r["qualification"]); p["years"]=years_after_graduation(r)
+        p["degree"]={2:"MPT",1:"BPT"}.get(p["degree_rank"], clean_text(r["qualification"],20))
+        eligible.append(p)
+    # Rotate: when more physios qualify than fit, pick a fresh random set on every visit so everyone gets exposure.
+    if len(eligible)>TOP_PHYSIOS_LIMIT: eligible=random.sample(eligible,TOP_PHYSIOS_LIMIT)
+    # Rank: MPT before BPT, then more years after graduation first; ties are shuffled so the order changes between visits.
+    random.shuffle(eligible)
+    featured=sorted(eligible,key=lambda p:(-p["degree_rank"],-(p["years"] or 0)))
     c.close(); return render_template("home.html",counts=counts,featured=featured)
 
 @app.route("/register",methods=["GET","POST"])
@@ -395,10 +456,17 @@ def register():
         if not rate_limit("register:"+client_ip(),5,3600): flash("Too many registration attempts. Please try again later.","error"); return redirect(url_for("register"))
         name=clean_text(request.form.get("name","")); email=request.form.get("email","").strip().lower(); password=request.form.get("password",""); pincode=request.form.get("pincode","").strip()
         if not name or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email) or len(password)<10 or not valid_pincode(pincode): flash("Please provide a valid email, a password of at least 10 characters, and a valid 6-digit PIN code.","error"); return redirect(url_for("register"))
+        photo_data,photo_mime,photo_ext,photo_error=read_photo_upload(request.files.get("photo"))
+        if photo_error or not photo_data: flash(photo_error or "A profile photo is required to join.","error"); return redirect(url_for("register"))
+        grad_raw=request.form.get("graduation_year","").strip(); graduation_year=parse_graduation_year(grad_raw)
+        if graduation_year is None: flash("Please enter the year you graduated (BPT), for example 2018.","error"); return redirect(url_for("register"))
+        feature_on_home=1 if request.form.get("feature_on_home") else 0
         c=db()
         try:
-            cur=c.execute("INSERT INTO users (name,email,password_hash,phone,qualification,specialization,state,city,pincode,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",(name,email,generate_password_hash(password,method="pbkdf2:sha256:600000"),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,now()))
-            uid=cur.lastrowid; token=make_token(); expires=(datetime.utcnow()+timedelta(hours=24)).isoformat(); c.execute("INSERT INTO verification_tokens(user_id,token,expires_at) VALUES(?,?,?)",(uid,token,expires)); c.commit()
+            cur=c.execute("INSERT INTO users (name,email,password_hash,phone,qualification,specialization,state,city,pincode,graduation_year,feature_on_home,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",(name,email,generate_password_hash(password,method="pbkdf2:sha256:600000"),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,graduation_year,feature_on_home,now()))
+            uid=cur.lastrowid
+            c.execute("UPDATE users SET photo=?,photo_data=?,photo_mime=? WHERE id=?",(f"user_{uid}_{secrets.token_hex(8)}.{photo_ext}",photo_data,photo_mime,uid))
+            token=make_token(); expires=(datetime.utcnow()+timedelta(hours=24)).isoformat(); c.execute("INSERT INTO verification_tokens(user_id,token,expires_at) VALUES(?,?,?)",(uid,token,expires)); c.commit()
         except (sqlite3.IntegrityError, UniqueViolation):
             c.rollback(); c.close(); flash("An account with this email already exists.","error"); return redirect(url_for("register"))
         c.close()
@@ -573,14 +641,14 @@ def edit_profile():
         raw_website=request.form.get("website","").strip(); website=safe_website(raw_website)
         if raw_website and not website: flash("Website must be a normal web address starting with http:// or https://.","error"); return redirect(url_for("edit_profile"))
         photo=u["photo"]; photo_data=u["photo_data"]; photo_mime=u["photo_mime"]
-        uploaded=request.files.get("photo")
-        if uploaded and uploaded.filename:
-            if not allowed_file(uploaded.filename): flash("Profile photo must be PNG, JPG, JPEG or WEBP.","error"); return redirect(url_for("edit_profile"))
-            data=uploaded.read()
-            if len(data)>MAX_UPLOAD_BYTES: flash("Profile photo must be 2 MB or smaller.","error"); return redirect(url_for("edit_profile"))
-            ext=uploaded.filename.rsplit(".",1)[1].lower(); photo=f"user_{u['id']}_{secrets.token_hex(8)}.{ext}"; photo_data=data; photo_mime={"jpg":"image/jpeg","jpeg":"image/jpeg","png":"image/png","webp":"image/webp"}[ext]
-        c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=?,photo_mime=? WHERE id=?",(clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,u["id"])); c.commit(); c.close(); flash("Profile updated successfully.","success"); return redirect(url_for("profile",user_id=u["id"]))
-    return render_template("edit_profile.html",user=u)
+        data,mime,ext,photo_error=read_photo_upload(request.files.get("photo"))
+        if photo_error: flash(photo_error,"error"); return redirect(url_for("edit_profile"))
+        if data: photo=f"user_{u['id']}_{secrets.token_hex(8)}.{ext}"; photo_data=data; photo_mime=mime
+        grad_raw=request.form.get("graduation_year","").strip(); graduation_year=parse_graduation_year(grad_raw)
+        if grad_raw and graduation_year is None: flash("Please enter a valid graduation year, for example 2018.","error"); return redirect(url_for("edit_profile"))
+        feature_on_home=1 if request.form.get("feature_on_home") else 0
+        c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=?,photo_mime=?,graduation_year=?,feature_on_home=? WHERE id=?",(clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,graduation_year,feature_on_home,u["id"])); c.commit(); c.close(); flash("Profile updated successfully.","success"); return redirect(url_for("profile",user_id=u["id"]))
+    return render_template("edit_profile.html",user=u,feature_missing=featured_missing(u))
 
 @app.route("/media/profile/<int:user_id>")
 def profile_media(user_id):

@@ -64,26 +64,57 @@
     </section>
 
     {% if featured %}
-    <section class="ia-physios ia-bleed">
+    <section class="ia-physios ia-bleed" aria-labelledby="top-physios-title">
         <div class="ia-section">
             <div class="ia-row-head">
-                <h2>Physiotherapists on Indian Physios</h2>
-                <a href="{{ url_for('find_physio') }}">See all physios</a>
+                <div>
+                    <h2 id="top-physios-title">Top Physios</h2>
+                    <p class="ia-sub">MPT first, then BPT, ranked by years of experience after graduation. The list changes on every visit.</p>
+                </div>
+                <div class="tp-controls">
+                    <button type="button" class="tp-arrow" data-dir="-1" aria-label="Previous physios">&#8249;</button>
+                    <button type="button" class="tp-arrow" data-dir="1" aria-label="Next physios">&#8250;</button>
+                    <a href="{{ url_for('find_physio') }}">See all physios</a>
+                </div>
             </div>
-            <div class="ia-cards">
+            <div class="tp-track" id="tp-track" tabindex="0" aria-label="Top physiotherapists">
                 {% for p in featured %}
-                <a class="ia-card" href="{{ url_for('public_physio', user_id=p.id) }}">
-                    <img src="{{ url_for('profile_media', user_id=p.id) }}" alt="{{ p.name }}">
+                <a class="ia-card tp-card" href="{{ url_for('public_physio', user_id=p.id) }}">
+                    <img src="{{ url_for('profile_media', user_id=p.id) }}" alt="{{ p.name }}" loading="lazy">
                     <div class="ia-card-body">
+                        <div class="tp-badges">
+                            {% if p.degree %}<span class="tp-degree tp-degree-{{ p.degree_rank }}">{{ p.degree }}</span>{% endif %}
+                            {% if p.years is not none %}<span class="tp-years">{{ p.years }} yr{{ '' if p.years == 1 else 's' }} experience</span>{% endif %}
+                        </div>
                         <h3>{{ p.name }}</h3>
                         {% if p.verified_physio %}<p class="ia-verified">Verified physiotherapist</p>{% endif %}
-                        <p>{{ [p.specialization, p.city, p.experience] | select | join(' · ') }}</p>
+                        <p>{{ [p.specialization, p.city] | select | join(' · ') }}</p>
                     </div>
                 </a>
                 {% endfor %}
             </div>
         </div>
     </section>
+    <script>
+    (function () {
+        var track = document.getElementById("tp-track");
+        if (!track) return;
+        function step() { var c = track.querySelector(".tp-card"); return c ? c.getBoundingClientRect().width + 20 : 260; }
+        function move(dir) {
+            var end = track.scrollLeft + track.clientWidth >= track.scrollWidth - 4;
+            if (dir > 0 && end) track.scrollTo({ left: 0, behavior: "smooth" });
+            else track.scrollBy({ left: dir * step(), behavior: "smooth" });
+        }
+        document.querySelectorAll(".tp-arrow").forEach(function (b) {
+            b.addEventListener("click", function () { move(parseInt(b.getAttribute("data-dir"), 10)); });
+        });
+        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        var paused = false;
+        ["mouseenter", "focusin", "touchstart"].forEach(function (e) { track.addEventListener(e, function () { paused = true; }, { passive: true }); });
+        ["mouseleave", "focusout"].forEach(function (e) { track.addEventListener(e, function () { paused = false; }); });
+        setInterval(function () { if (!paused && track.scrollWidth > track.clientWidth + 4) move(1); }, 4000);
+    })();
+    </script>
     {% endif %}
 
     <section class="ia-section ia-join">

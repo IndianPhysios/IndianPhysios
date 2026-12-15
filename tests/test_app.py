@@ -1,4 +1,5 @@
 import importlib
+import io
 import os
 import sys
 
@@ -33,14 +34,17 @@ def client(appmod):
 
 
 def add_user(mod, email, name="Test Physio", verified_email=1, verified_physio=0, disabled=0, role="user",
-             state="Gujarat", city="Anand", photo=True, website=""):
+             state="Gujarat", city="Anand", photo=True, website="", qualification="", specialization="",
+             graduation_year=None, experience="", feature_on_home=0):
     c = mod.db()
     cur = c.execute(
-        "INSERT INTO users(name,email,password_hash,state,city,pincode,verified_email,verified_physio,disabled,role,photo,photo_data,photo_mime,website,created_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO users(name,email,password_hash,state,city,pincode,verified_email,verified_physio,disabled,role,photo,photo_data,photo_mime,website,"
+        "qualification,specialization,graduation_year,experience,feature_on_home,created_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (name, email, mod.generate_password_hash("correct horse battery"), state, city, "388001", verified_email,
          verified_physio, disabled, role, "user_x.jpeg" if photo else "", b"\xff\xd8\xff-jpeg" if photo else None,
-         "image/jpeg" if photo else "", website, mod.now()),
+         "image/jpeg" if photo else "", website, qualification, specialization, graduation_year, experience,
+         feature_on_home, mod.now()),
     )
     c.commit()
     uid = cur.lastrowid
@@ -229,7 +233,9 @@ def test_verified_physio_badge_and_ordering(appmod, client):
 def test_register_normalizes_state(appmod, client):
     token = csrf(client)
     client.post("/register", data={"csrf_token": token, "name": "N", "email": "n@example.com", "password": "longenough1",
-                                   "pincode": "388001", "state": "Gujrat", "city": " Himatnagar "})
+                                   "pincode": "388001", "state": "Gujrat", "city": " Himatnagar ", "graduation_year": "2018",
+                                   "photo": (io.BytesIO(b"\xff\xd8\xff-jpeg"), "me.jpg")},
+                content_type="multipart/form-data")
     c = appmod.db()
     row = c.execute("SELECT state, city FROM users WHERE email='n@example.com'").fetchone()
     c.close()
@@ -307,8 +313,10 @@ def test_header_flag_and_footer_founder_contact(client):
 
 
 def test_homepage_idea_a_search_and_featured_physios(client, appmod):
-    add_user(appmod, "physio1@example.com", name="Asha Physio", city="Surat")
-    add_user(appmod, "owner@example.com", name="Owner Account")
+    add_user(appmod, "physio1@example.com", name="Asha Physio", city="Surat", specialization="Sports",
+             graduation_year=2015, feature_on_home=1)
+    add_user(appmod, "owner@example.com", name="Owner Account", specialization="Sports",
+             graduation_year=2015, feature_on_home=1)
     html = client.get("/").get_data(as_text=True)
     assert "Find a trusted physiotherapist near you" in html
     assert 'name="location"' in html
@@ -325,3 +333,93 @@ def test_find_physio_location_box_accepts_city_or_pincode(client, appmod):
     assert "Surat Physio" in by_pin
     none = client.get("/find-physio?location=Mumbai").get_data(as_text=True)
     assert "Surat Physio" not in none
+
+
+def _register(client, token, **extra):
+    data = {"csrf_token": token, "name": "New Physio", "email": "new@example.com", "password": "longenough1",
+            "pincode": "388001", "city": "Surat", "graduation_year": "2019"}
+    data.update(extra)
+    return client.post("/register", data=data, content_type="multipart/form-data")
+
+
+def _user_by_email(appmod, email):
+    c = appmod.db()
+    row = c.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+    c.close()
+    return row
+
+
+def test_register_requires_photo(appmod, client):
+    _register(client, csrf(client))
+    assert _user_by_email(appmod, "new@example.com") is None
+
+
+def test_register_saves_photo_year_and_consent(appmod, client):
+    _register(client, csrf(client), feature_on_home="1", photo=(io.BytesIO(b"\x89PNG-data"), "me.png"))
+    row = _user_by_email(appmod, "new@example.com")
+    assert row["graduation_year"] == 2019 and row["feature_on_home"] == 1
+    assert bytes(row["photo_data"]) == b"\x89PNG-data" and row["photo_mime"] == "image/png"
+
+
+def test_register_consent_defaults_off(appmod, client):
+    _register(client, csrf(client), photo=(io.BytesIO(b"\x89PNG-data"), "me.png"))
+    assert _user_by_email(appmod, "new@example.com")["feature_on_home"] == 0
+
+
+def test_top_physios_only_consenting_complete_profiles(client, appmod):
+    full = dict(specialization="Ortho", graduation_year=2016, feature_on_home=1)
+    add_user(appmod, "a@example.com", name="Complete Optin", **full)
+    add_user(appmod, "b@example.com", name="No Consent", **{**full, "feature_on_home": 0})
+    add_user(appmod, "c@example.com", name="No Photo", photo=False, **full)
+    add_user(appmod, "d@example.com", name="No Specialty", **{**full, "specialization": ""})
+    add_user(appmod, "e@example.com", name="No City", city="", **full)
+    add_user(appmod, "f@example.com", name="No Experience", **{**full, "graduation_year": None})
+    html = client.get("/").get_data(as_text=True)
+    assert "Complete Optin" in html
+    for name in ("No Consent", "No Photo", "No Specialty", "No City", "No Experience"):
+        assert name not in html
+
+
+def test_top_physios_hidden_when_nobody_opted_in(client, appmod):
+    add_user(appmod, "a@example.com", name="Quiet Physio", specialization="Ortho", graduation_year=2016)
+    html = client.get("/").get_data(as_text=True)
+    assert "Top Physios" not in html and "Quiet Physio" not in html
+
+
+def test_top_physios_rank_mpt_then_bpt_then_experience(client, appmod):
+    add_user(appmod, "1@example.com", name="BPT Senior", qualification="BPT", specialization="Ortho", graduation_year=2005, feature_on_home=1)
+    add_user(appmod, "2@example.com", name="MPT Junior", qualification="M.P.T", specialization="Neuro", graduation_year=2021, feature_on_home=1)
+    add_user(appmod, "3@example.com", name="MPT Senior", qualification="MPT (Ortho)", specialization="Ortho", graduation_year=2010, feature_on_home=1)
+    add_user(appmod, "4@example.com", name="BPT Junior", qualification="BPT", specialization="Sports", experience="3 years", feature_on_home=1)
+    html = client.get("/").get_data(as_text=True)
+    order = [html.index(n) for n in ("MPT Senior", "MPT Junior", "BPT Senior", "BPT Junior")]
+    assert order == sorted(order)
+
+
+def test_top_physios_rotate_when_more_than_limit(client, appmod, monkeypatch):
+    monkeypatch.setattr(appmod, "TOP_PHYSIOS_LIMIT", 2)
+    for i in range(6):
+        add_user(appmod, f"p{i}@example.com", name=f"Rotating Physio {i}", specialization="Ortho", graduation_year=2015, feature_on_home=1)
+    seen = set()
+    for _ in range(15):
+        html = client.get("/").get_data(as_text=True)
+        shown = {i for i in range(6) if f"Rotating Physio {i}" in html}
+        assert len(shown) == 2
+        seen |= shown
+    assert len(seen) > 2
+
+
+def test_edit_profile_consent_and_graduation_year(client, appmod):
+    uid = add_user(appmod, "me@example.com", name="Me")
+    login_as(client, uid)
+    page = client.get("/profile/edit").get_data(as_text=True)
+    assert "Feature my profile on the homepage" in page and "your specialization" in page
+    client.post("/profile/edit", data={"csrf_token": "t", "name": "Me", "pincode": "388001", "city": "Anand",
+                                       "specialization": "Ortho", "graduation_year": "2017", "feature_on_home": "1"},
+                content_type="multipart/form-data")
+    row = _user_by_email(appmod, "me@example.com")
+    assert row["feature_on_home"] == 1 and row["graduation_year"] == 2017
+    client.post("/profile/edit", data={"csrf_token": "t", "name": "Me", "pincode": "388001", "city": "Anand",
+                                       "specialization": "Ortho", "graduation_year": "2017"},
+                content_type="multipart/form-data")
+    assert _user_by_email(appmod, "me@example.com")["feature_on_home"] == 0
