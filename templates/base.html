@@ -156,6 +156,37 @@ document.addEventListener("keydown", function (e) {
     document.querySelectorAll("details.ux-account[open], details.ux-report[open]").forEach(function (d) { d.removeAttribute("open"); });
 });
 
+// "Share on Instagram": Instagram can't take a pre-filled link, so copy the caption and link,
+// tell the person where to paste it, and on phones also open the share sheet (Instagram is listed there).
+document.addEventListener("click", function (e) {
+    var btn = e.target.closest && e.target.closest("[data-ig-share]");
+    if (!btn) return;
+    var text = btn.getAttribute("data-ig-share");
+    var note = btn.parentNode.querySelector(".ux-ig-note");
+    if (!note) {
+        note = document.createElement("p");
+        note.className = "ux-ig-note";
+        note.setAttribute("role", "status");
+        btn.parentNode.appendChild(note);
+    }
+    function show(msg) { note.textContent = msg; }
+    function copied() { show("Copied. Open Instagram and paste it into a story, post caption, bio or message."); }
+    function copyFallback() {
+        var box = document.createElement("textarea");
+        box.value = text; box.setAttribute("readonly", ""); box.style.position = "fixed"; box.style.opacity = "0";
+        document.body.appendChild(box); box.select();
+        try { document.execCommand("copy"); copied(); } catch (err) { show(text); }
+        document.body.removeChild(box);
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(copied, copyFallback);
+    } else { copyFallback(); }
+    var touch = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+    if (touch && navigator.share) {
+        navigator.share({ text: text }).catch(function () {});
+    }
+});
+
 // "Copy link" buttons: copy the link and say so on the button for a moment.
 document.addEventListener("click", function (e) {
     var btn = e.target.closest && e.target.closest("[data-copy]");

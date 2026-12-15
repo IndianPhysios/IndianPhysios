@@ -3219,3 +3219,12 @@ header.ux-page-head { border-bottom: 0; }
 h1 .ux-verified-lg, h2 .ux-verified-lg { font-size: 15px; margin-left: 6px; }
 .ux-verify-note { padding: 10px 12px; border-radius: 10px; background: #fff6e5; color: #6b4300; font-size: 14px; }
 .ux-verify-note-ok { background: #e8f6ee; color: #18804b; }
+
+/* ---------- Instagram share (Dec 2026) ---------- */
+.ux-ig-btn, .btn.ux-ig-btn { font: inherit; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 8px; border: 0; font-weight: 700; color: #fff; background: linear-gradient(45deg, #f58529 0%, #dd2a7b 50%, #8134af 100%); }
+.ux-ig-btn:hover, .btn.ux-ig-btn:hover { color: #fff; background: linear-gradient(45deg, #e0761f 0%, #c81f6c 50%, #6f2a99 100%); }
+.ux-ig-btn svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.ux-ig-btn svg .ux-ig-dot { fill: currentColor; stroke: none; }
+.ux-ig-note { flex-basis: 100%; margin: 2px 0 0; font-size: 14px; color: #8a1f5a; font-weight: 600; }
+.ux-ig-note:empty { display: none; }
+.profile-hero-actions .ux-ig-btn { margin-top: 8px; }
