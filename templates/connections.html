@@ -1,12 +1,79 @@
-{% extends "base.html" %}{% block title %}Connections · Indian Physios{% endblock %}{% block content %}
-<h1>My Connections</h1>
-<div class="card"><h2>Connection Requests</h2>
-{% for u in incoming %}<div class="connection-row"><div class="avatar sm">{{u.name[:1].upper()}}</div><div class="connection-info"><h3>{{u.name}}</h3><p>{{u.specialization or "Physiotherapist"}} · {{u.city or ""}}{% if u.city and u.state %}, {% endif %}{{u.state or ""}}</p></div><form method="post" action="{{url_for('connection_action',connection_id=u.id,action='accept')}}"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="btn small">Accept</button></form><form method="post" action="{{url_for('connection_action',connection_id=u.id,action='decline')}}"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="btn ghost small">Decline</button></form></div>
-{% else %}<p class="muted">No pending requests.</p>{% endfor %}</div>
-<div class="card"><h2>People You Requested</h2>
-{% for u in outgoing %}<div class="connection-row"><div class="avatar sm">{{u.name[:1].upper()}}</div><div class="connection-info"><h3>{{u.name}}</h3><p>{{u.specialization or "Physiotherapist"}} · {{u.city or ""}}</p></div><form method="post" action="{{url_for('connection_action',connection_id=u.id,action='cancel')}}"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><button class="btn ghost small">Cancel</button></form></div>
-{% else %}<p class="muted">No outgoing requests.</p>{% endfor %}</div>
-<div class="card"><h2>My Connections</h2>
-{% for u in accepted %}<div class="connection-row"><a class="connection-person" href="{{url_for('profile',user_id=u.id)}}"><div class="avatar sm">{{u.name[:1].upper()}}</div><div class="connection-info"><h3>{{u.name}}</h3><p>{{u.specialization or "Physiotherapist"}} · {{u.city or ""}}{% if u.city and u.state %}, {{u.state }}{% endif %}</p></div></a><a class="btn small" href="{{url_for('message_user',user_id=u.id)}}">💬 Message</a></div>
-{% else %}<p class="muted">You don't have any connections yet. Visit the Directory and connect with other physiotherapists.</p>{% endfor %}</div>
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Connections · Indian Physios{% endblock %}
+{% block content %}
+<div class="ux-page ux-page-narrow">
+
+<header class="ux-page-head">
+    <div>
+        <h1>Connections</h1>
+        <p class="ux-lead">Connect with other physios to message them directly.</p>
+    </div>
+    <a class="btn ghost" href="{{ url_for('directory') }}">Find physios</a>
+</header>
+
+{% if incoming %}
+<section class="ux-card ux-list-card">
+    <h2 class="ux-list-title">Requests for you <span class="ux-pill">{{ incoming|length }}</span></h2>
+    {% for u in incoming %}
+    <div class="ux-list-row">
+        <a class="ux-person" href="{{ url_for('profile', user_id=u.user_id) }}">
+            {{ ui.avatar(u.user_id, u.name, u.photo, "md") }}
+            <span class="ux-person-text">
+                <strong>{{ u.name }}</strong>
+                <span class="ux-meta">{{ u.specialization or "Physiotherapist" }}{% if u.city %} · {{ u.city }}{% endif %}{% if u.city and u.state %}, {{ u.state }}{% endif %}</span>
+            </span>
+        </a>
+        <div class="ux-row-actions">
+            <form method="post" action="{{ url_for('connection_action', connection_id=u.id, action='accept') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn small">Accept</button></form>
+            <form method="post" action="{{ url_for('connection_action', connection_id=u.id, action='decline') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn ghost small">Decline</button></form>
+        </div>
+    </div>
+    {% endfor %}
+</section>
+{% endif %}
+
+<section class="ux-card ux-list-card">
+    <h2 class="ux-list-title">My connections <span class="ux-pill">{{ accepted|length }}</span></h2>
+    {% for u in accepted %}
+    <div class="ux-list-row">
+        <a class="ux-person" href="{{ url_for('profile', user_id=u.id) }}">
+            {{ ui.avatar(u.id, u.name, u.photo, "md") }}
+            <span class="ux-person-text">
+                <strong>{{ u.name }}</strong>
+                <span class="ux-meta">{{ u.specialization or "Physiotherapist" }}{% if u.city %} · {{ u.city }}{% endif %}{% if u.city and u.state %}, {{ u.state }}{% endif %}</span>
+            </span>
+        </a>
+        <div class="ux-row-actions">
+            <a class="btn small" href="{{ url_for('message_user', user_id=u.id) }}">Message</a>
+        </div>
+    </div>
+    {% else %}
+    <div class="ux-empty ux-empty-inline">
+        <p>No connections yet. Open the <a href="{{ url_for('directory') }}">Directory</a>, visit a profile and tap <strong>Connect</strong>.</p>
+    </div>
+    {% endfor %}
+</section>
+
+{% if outgoing %}
+<section class="ux-card ux-list-card">
+    <h2 class="ux-list-title">Waiting for reply <span class="ux-pill">{{ outgoing|length }}</span></h2>
+    {% for u in outgoing %}
+    <div class="ux-list-row">
+        <a class="ux-person" href="{{ url_for('profile', user_id=u.user_id) }}">
+            {{ ui.avatar(u.user_id, u.name, u.photo, "md") }}
+            <span class="ux-person-text">
+                <strong>{{ u.name }}</strong>
+                <span class="ux-meta">{{ u.specialization or "Physiotherapist" }}{% if u.city %} · {{ u.city }}{% endif %}</span>
+            </span>
+        </a>
+        <div class="ux-row-actions">
+            <form method="post" action="{{ url_for('connection_action', connection_id=u.id, action='cancel') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn ghost small">Cancel request</button></form>
+        </div>
+    </div>
+    {% endfor %}
+</section>
+{% endif %}
+
+</div>
 {% endblock %}

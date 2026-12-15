@@ -1,1 +1,75 @@
-{% extends "base.html" %}{% block title %}Events · Indian Physios{% endblock %}{% block content %}<h1>Events & Learning</h1>{% if current_user %}<form class="card form" method="post"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><h3>Share an event</h3><input name="title" placeholder="Event title" required><input name="location" placeholder="Location / Online" required><input type="date" name="event_date" required><textarea name="description" placeholder="Event details" required></textarea><button class="btn">Post Event</button></form>{% endif %}{% for e in events %}<div class="card"><h2>{{e.title}}</h2><b>{{e.event_date}}</b> · {{e.location}}<p>{{e.description}}</p><small>Posted by {{e.name}}</small>{% if current_user and current_user.id != e.user_id %}<form method="post" action="{{url_for('submit_content_report',content_type='event',content_id=e.id)}}"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><select name="reason" required><option value="">Report reason</option><option value="spam">Spam</option><option value="harassment">Harassment</option><option value="misinformation">Misinformation</option><option value="inappropriate">Inappropriate content</option><option value="impersonation">Impersonation</option><option value="other">Other</option></select><input name="details" maxlength="1000" placeholder="Optional details"><button class="btn ghost">Report event</button></form>{% endif %}</div>{% else %}<div class="card">No events posted yet.</div>{% endfor %}{% endblock %}
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Events · Indian Physios{% endblock %}
+{% block content %}
+<div class="ux-page">
+
+<header class="ux-page-head">
+    <div>
+        <h1>Events &amp; Learning</h1>
+        <p class="ux-lead">Workshops, webinars, conferences and meetups for physiotherapists.</p>
+    </div>
+</header>
+
+{% if current_user %}
+<details class="ux-composer"{% if not events %} open{% endif %}>
+    <summary>
+        <span class="ux-composer-icon" aria-hidden="true">+</span>
+        <span class="ux-composer-prompt">Running a workshop or meetup? Share it here</span>
+        <span class="btn small">Share an event</span>
+    </summary>
+    <form class="ux-form" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Event title<input name="title" placeholder="e.g. Sports Rehab Workshop" required></label>
+        <div class="ux-grid-2">
+            <label>Location<input name="location" placeholder="City, venue or Online" required></label>
+            <label>Date<input type="date" name="event_date" required></label>
+        </div>
+        <label>Details<textarea name="description" placeholder="What it covers, who it's for, fees and how to register" required></textarea></label>
+        <div class="ux-form-actions"><button class="btn" type="submit">Post event</button></div>
+    </form>
+</details>
+{% endif %}
+
+{% macro event_card(e) %}
+    {% set d = e.event_date|string %}
+    {% set nd = d|nicedate %}
+    <article class="ux-card ux-event">
+        <div class="ux-datebox" aria-hidden="true">
+            {% if nd != d %}<span class="ux-datebox-m">{{ nd.split(' ')[1] }}</span><span class="ux-datebox-d">{{ nd.split(' ')[0] }}</span>{% else %}<span class="ux-datebox-d">📅</span>{% endif %}
+        </div>
+        <div class="ux-event-main">
+            <div class="ux-event-head">
+                <h3 class="ux-card-title">{{ e.title }}</h3>
+                {% if current_user and current_user.id != e.user_id %}{{ ui.report('event', e.id) }}{% endif %}
+            </div>
+            <div class="ux-chips">
+                <span class="ux-chip">📅 {{ nd }}</span>
+                <span class="ux-chip">📍 {{ e.location }}</span>
+            </div>
+            <p class="ux-body">{{ e.description }}</p>
+            <span class="ux-meta">Shared by <a href="{{ url_for('profile', user_id=e.user_id) }}">{{ e.name }}</a></span>
+        </div>
+    </article>
+{% endmacro %}
+
+{% if upcoming %}
+<h2 class="ux-section-title">Upcoming</h2>
+<div class="ux-feed">{% for e in upcoming %}{{ event_card(e) }}{% endfor %}</div>
+{% endif %}
+
+{% if past %}
+<h2 class="ux-section-title">Past events</h2>
+<div class="ux-feed ux-feed-past">{% for e in past %}{{ event_card(e) }}{% endfor %}</div>
+{% endif %}
+
+{% if not upcoming and not past %}
+<div class="ux-empty">
+    <h2>No events yet</h2>
+    <p>Know about a workshop, webinar or meetup? Share it so other physios can join.</p>
+</div>
+{% endif %}
+
+
+</div>
+{% endblock %}
