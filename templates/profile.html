@@ -67,6 +67,7 @@
                 </a>
                 {% if profile_is_public %}
                     {{ ui.whatsapp_button(profile_share_text(user, own=True), "Share my profile") }}
+                    {{ ui.instagram_button(profile_share_text(user, own=True), "Instagram") }}
                 {% endif %}
 
             {% elif current_user %}

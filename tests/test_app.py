@@ -919,3 +919,19 @@ def test_stylesheet_braces_balanced():
         depth += (ch == "{") - (ch == "}")
         assert depth >= 0
     assert depth == 0
+
+
+# --- Instagram share ------------------------------------------------------
+
+def test_instagram_share_next_to_whatsapp(appmod, client):
+    uid = add_user(appmod, "ig@example.com", name="Asha Shah", city="Ahmedabad")
+    public = client.get(f"/public-physio/{uid}").get_data(as_text=True)
+    assert "Share on Instagram" in public
+    caption = public.split('data-ig-share="')[1].split('"')[0]
+    assert "Asha Shah" in caption and f"/public-physio/{uid}" in caption
+    login_as(client, uid)
+    dash = client.get("/dashboard").get_data(as_text=True)
+    assert dash.count("data-ig-share=") == 2
+    assert "Invite on Instagram" in dash and f"/register?ref={uid}" in dash.split("Invite on Instagram")[0].rsplit("data-ig-share=", 1)[1]
+    own = client.get(f"/profile/{uid}").get_data(as_text=True)
+    assert "data-ig-share=" in own

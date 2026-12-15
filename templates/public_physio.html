@@ -94,6 +94,7 @@
 
         {% set own = current_user and current_user.id == user.id %}
         {{ ui.whatsapp_button(profile_share_text(user, own=own), "Share my profile on WhatsApp" if own else "Share on WhatsApp") }}
+        {{ ui.instagram_button(profile_share_text(user, own=own), "Share on Instagram") }}
 
         <a
             class="btn secondary"
