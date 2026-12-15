@@ -2676,3 +2676,20 @@ body {
     font-size: 0.85em;
     font-weight: 600;
 }
+
+/* Indian flag image beside the brand name (header) and in the footer */
+img.brand-flag {
+    width: 18px;
+    height: 12px;
+    top: 3px;
+    border-radius: 2px;
+    box-shadow: 0 0 0 1px rgba(23, 32, 51, 0.12);
+}
+
+.footer-flag {
+    width: 24px;
+    height: 16px;
+    vertical-align: -2px;
+    margin-right: 6px;
+    border-radius: 2px;
+}
