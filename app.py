@@ -380,7 +380,14 @@ def verification_link(token):
 
 @app.route("/")
 def home():
-    c=db(); counts={k:c.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"] for k,t in [("physios","users"),("jobs","jobs"),("events","events"),("home_visits","home_visits")]}; c.close(); return render_template("home.html",counts=counts)
+    c=db(); counts={k:c.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"] for k,t in [("physios","users"),("jobs","jobs"),("events","events"),("home_visits","home_visits")]}
+    # A few real physiotherapist profiles (with a photo) to show on the homepage. Staff accounts are never listed.
+    featured=c.execute("""SELECT users.id,users.name,users.specialization,users.experience,users.city,users.state,users.verified_physio FROM users
+        LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id
+        WHERE COALESCE(cm.status,'visible')='visible' AND users.verified_email=1 AND users.disabled=0
+        AND COALESCE(users.role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(users.email)<>?
+        AND COALESCE(users.photo,'')<>'' ORDER BY users.verified_physio DESC, users.id DESC LIMIT 3""",(admin_email(),)).fetchall()
+    c.close(); return render_template("home.html",counts=counts,featured=featured)
 
 @app.route("/register",methods=["GET","POST"])
 def register():
@@ -751,6 +758,13 @@ def find_physio():
     specialization = request.args.get("specialization", "").strip()
     education = request.args.get("education", "").strip()
     experience = request.args.get("experience", "").strip()
+    # The homepage has one "City or PIN code" box: digits mean a PIN code, anything else a city.
+    location = request.args.get("location", "").strip()
+    if location:
+        if location.isdigit():
+            pincode = pincode or location
+        else:
+            city = city or location
 
     criteria = [
         name,

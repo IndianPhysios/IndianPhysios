@@ -2693,3 +2693,77 @@ img.brand-flag {
     margin-right: 6px;
     border-radius: 2px;
 }
+
+/* Header "Join as a Physio" button: white text on blue (was blue on blue) */
+.main-nav a.btn.nav-join,
+.main-nav a.btn.nav-join:hover {
+    color: #fff;
+}
+
+/* ===== Homepage, design "Idea A: Search first" ===== */
+.ia-bleed { width: 100vw; margin-left: calc(50% - 50vw); }
+.ia-home h1, .ia-home h2, .ia-home h3 { color: inherit; }
+
+.ia-hero { position: relative; min-height: 560px; display: flex; align-items: center; overflow: hidden; background: #0d2a5c; }
+.ia-hero-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 30% center; }
+.ia-hero-shade { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(10,30,70,0.05) 0%, rgba(10,30,70,0.3) 40%, rgba(10,30,70,0.9) 62%); }
+.ia-hero-inner { position: relative; width: 100%; max-width: 1100px; margin: 0 auto; padding: 56px 22px; display: flex; justify-content: flex-end; }
+.ia-hero-copy { max-width: 520px; color: #fff; display: flex; flex-direction: column; gap: 18px; }
+.ia-hero-copy h1 { margin: 0; font-size: 48px; line-height: 1.06; font-weight: 800; color: #fff; }
+.ia-hero-copy p { margin: 0; font-size: 18px; line-height: 1.55; color: #dbe6fb; }
+
+.ia-search { background: #fff; border-radius: 16px; padding: 10px; display: flex; flex-wrap: wrap; gap: 8px; box-shadow: 0 20px 40px rgba(0,0,0,0.25); }
+.ia-field { flex: 1 1 180px; display: flex; flex-direction: column; margin: 0; padding: 6px 10px; color: #596579; font-size: 12px; font-weight: 600; }
+.ia-field-split { border-left: 1px solid #e7eaf0; }
+.ia-field input { border: 0; margin: 0; padding: 4px 0 0; font-size: 16px; color: #172033; outline: none; background: transparent; }
+.ia-field:focus-within { outline: 2px solid #175cd3; border-radius: 10px; }
+.ia-search-btn { flex: 0 0 auto; border: 0; border-radius: 12px; background: #175cd3; color: #fff; font: inherit; font-size: 16px; font-weight: 700; padding: 0 26px; min-height: 52px; cursor: pointer; }
+.ia-search-btn:hover { background: #0f45a3; }
+
+.ia-chips { display: flex; flex-wrap: wrap; gap: 8px; font-size: 14px; }
+.ia-chips span { color: #c4d4f2; padding: 6px 0; }
+.ia-chips a { color: #fff; border: 1px solid rgba(255,255,255,0.45); border-radius: 999px; padding: 6px 12px; }
+.ia-chips a:hover { background: rgba(255,255,255,0.12); }
+
+.ia-section { max-width: 1100px; margin: 0 auto; padding: 72px 0; }
+.ia-section h2 { margin: 0 0 8px; font-size: 34px; line-height: 1.15; }
+.ia-lead { margin: 0 0 32px; color: #596579; font-size: 17px; }
+
+.ia-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 24px; }
+.ia-step { border-top: 3px solid #175cd3; padding-top: 18px; }
+.ia-step-num { font-weight: 800; font-size: 38px; color: #175cd3; line-height: 1; }
+.ia-step h3 { margin: 12px 0 6px; font-size: 20px; }
+.ia-step p { margin: 0; color: #596579; line-height: 1.55; }
+
+.ia-physios { background: #eef3fc; }
+.ia-physios .ia-section { padding-left: 22px; padding-right: 22px; }
+.ia-row-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
+.ia-row-head a { font-weight: 700; }
+.ia-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 20px; }
+.ia-card { display: block; background: #fff; border-radius: 16px; overflow: hidden; border: 1px solid #e3e8f1; color: #172033; }
+.ia-card:hover { box-shadow: 0 10px 24px rgba(23,32,51,0.1); }
+.ia-card img { width: 100%; height: 220px; object-fit: cover; object-position: center 20%; display: block; background: #dfe9fb; }
+.ia-card-body { padding: 16px 18px; }
+.ia-card-body h3 { margin: 0; font-size: 18px; }
+.ia-card-body p { margin: 4px 0 0; color: #596579; font-size: 15px; }
+.ia-card-body .ia-verified { color: #18804b; font-weight: 700; font-size: 14px; }
+
+.ia-join { display: flex; flex-wrap: wrap; gap: 48px; align-items: center; }
+.ia-join img { flex: 1 1 340px; width: 100%; max-width: 440px; height: 420px; object-fit: cover; border-radius: 20px; }
+.ia-join-copy { flex: 1 1 400px; display: flex; flex-direction: column; gap: 14px; }
+.ia-join-copy h2 { margin: 0; }
+.ia-join-copy p { margin: 0; color: #596579; font-size: 17px; line-height: 1.6; }
+.ia-join-copy ul { margin: 0; padding-left: 20px; color: #253044; line-height: 1.9; }
+.ia-join-actions { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px; }
+
+@media (max-width: 750px) {
+    .ia-hero { min-height: 0; }
+    .ia-hero-shade { background: rgba(10,30,70,0.78); }
+    .ia-hero-inner { padding: 40px 18px; }
+    .ia-hero-copy h1 { font-size: 34px; }
+    .ia-field-split { border-left: 0; border-top: 1px solid #e7eaf0; }
+    .ia-search-btn { width: 100%; }
+    .ia-section { padding: 48px 0; }
+    .ia-section h2 { font-size: 28px; }
+    .ia-join img { height: 260px; }
+}
