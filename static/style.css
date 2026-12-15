@@ -3157,3 +3157,7 @@ header.ux-page-head { border-bottom: 0; }
     .ux-push-card { grid-template-columns: auto 1fr; }
     .ux-push-actions { grid-column: 1 / -1; justify-content: flex-start; }
 }
+
+/* Find a Physiotherapist: after a search, results come first, then the form */
+.fp-results { margin-top: 30px; }
+.fp-refine { margin-top: 40px; }
