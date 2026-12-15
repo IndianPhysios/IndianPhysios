@@ -3164,6 +3164,27 @@ header.ux-page-head { border-bottom: 0; }
 .fp-results { margin-top: 30px; }
 .fp-refine { margin-top: 40px; }
 
+/* ---------- WhatsApp share and invite (Dec 2026) ---------- */
+.ux-wa-btn, .btn.ux-wa-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; background: #25d366; color: #0b3d21; border: 0; font-weight: 700; }
+.ux-wa-btn:hover, .btn.ux-wa-btn:hover { background: #1ebe5b; color: #062a16; }
+.ux-wa-btn svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; }
+.ux-wa-btn svg .ux-wa-phone { fill: currentColor; stroke: none; }
+.ux-share-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; margin-bottom: 22px; }
+.ux-share-card h2 { margin: 0 0 6px; font-size: 20px; }
+.ux-share-card p { margin: 0 0 14px; color: var(--ux-muted); }
+.ux-share-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
+.ux-share-actions .btn { margin: 0; }
+.ux-copy { display: flex; gap: 8px; align-items: center; }
+.ux-copy input { flex: 1; min-width: 0; margin: 0; padding: 9px 11px; font-size: 13.5px; color: var(--ux-muted); background: var(--ux-bg); border: 1px solid var(--ux-line); border-radius: 9px; }
+.ux-copy .btn { flex: none; white-space: nowrap; }
+.ux-account-menu a.ux-menu-wa { color: #128c4b; }
+.ux-invited { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; padding: 10px 12px; background: #e9f9ef; border: 1px solid #bfe9cf; border-radius: 12px; color: #14532d; }
+.ux-invited img { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; }
+.profile-hero-actions .ux-wa-btn { margin-top: 8px; }
+@media (max-width: 520px) {
+    .ux-share-actions .btn { width: 100%; }
+}
+
 /* ---------- Dashboard: profile completion bar ---------- */
 .ux-progress-card { margin: 0 0 24px; }
 .ux-progress-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }

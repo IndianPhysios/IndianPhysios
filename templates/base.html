@@ -11,6 +11,12 @@
 <link rel="apple-touch-icon" href="{{ url_for('static', filename='images/apple-touch-icon.png') }}">
 <meta name="theme-color" content="#0b6e4f">
 <meta name="apple-mobile-web-app-title" content="Indian Physios">
+{# Link previews in WhatsApp and other apps. Pages can override these blocks. #}
+<meta property="og:site_name" content="Indian Physios">
+<meta property="og:type" content="website">
+<meta property="og:title" content="{% block og_title %}Indian Physios · India's physiotherapy community{% endblock %}">
+<meta property="og:description" content="{% block og_description %}A free professional network for physiotherapists across India. Patients can find qualified physiotherapists by city and PIN code.{% endblock %}">
+<meta property="og:image" content="{% block og_image %}{{ site_url('static', filename='images/home-hero.jpg') }}{% endblock %}">
 </head>
 
 <body class="{% if current_user %}ux-signed-in{% endif %}">
@@ -74,6 +80,7 @@
                 <div class="ux-account-menu">
                     <a href="{{ url_for('profile', user_id=current_user['id']) }}">My Profile</a>
                     <a href="{{ url_for('edit_profile') }}">Edit Profile</a>
+                    <a class="ux-menu-wa" href="{{ whatsapp_url(invite_text(current_user)) }}" target="_blank" rel="noopener">Invite a colleague</a>
                     <a href="{{ url_for('about') }}">About</a>
                     {% if current_user['role'] in ['super_admin', 'admin'] %}
                     <a href="{{ url_for('staff_admin_dashboard') }}">Admin Dashboard</a>
@@ -147,6 +154,25 @@ document.addEventListener("click", function (e) {
 document.addEventListener("keydown", function (e) {
     if (e.key !== "Escape") return;
     document.querySelectorAll("details.ux-account[open], details.ux-report[open]").forEach(function (d) { d.removeAttribute("open"); });
+});
+
+// "Copy link" buttons: copy the link and say so on the button for a moment.
+document.addEventListener("click", function (e) {
+    var btn = e.target.closest && e.target.closest("[data-copy]");
+    if (!btn) return;
+    var text = btn.getAttribute("data-copy");
+    function done() {
+        var old = btn.textContent;
+        btn.textContent = "Copied ✓";
+        setTimeout(function () { btn.textContent = old; }, 2000);
+    }
+    if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done, function () { fallback(); });
+    } else { fallback(); }
+    function fallback() {
+        var box = btn.parentNode.querySelector("input");
+        if (box) { box.focus(); box.select(); try { document.execCommand("copy"); done(); } catch (err) {} }
+    }
 });
 </script>
 
