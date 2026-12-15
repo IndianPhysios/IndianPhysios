@@ -716,3 +716,13 @@ def test_expired_device_is_forgotten(appmod, client, push, monkeypatch):
     monkeypatch.setattr(appmod, "webpush", gone)
     appmod.send_push(uid, "t", "b", "/messages", "x")
     assert _subs(appmod) == []
+
+
+def test_find_physio_results_come_before_search_form(client, appmod):
+    add_user(appmod, "anand@example.com", name="Anand Physio", city="Anand", state="Gujarat")
+    html = client.get("/find-physio?location=anand").get_data(as_text=True)
+    assert "Anand Physio" in html
+    assert html.index("<h2>Physiotherapists</h2>") < html.index('class="card search-box"')
+    assert "find-hero.jpg" not in html
+    plain = client.get("/find-physio").get_data(as_text=True)
+    assert "find-hero.jpg" in plain and "<h2>Physiotherapists</h2>" not in plain

@@ -4,26 +4,9 @@
 
 {% block content %}
 
-<section class="fp-hero ia-bleed">
-    <img class="fp-hero-img"
-         src="{{ url_for('static', filename='images/find-hero.jpg') }}"
-         alt="A physiotherapist helping a patient bend his knee in a bright clinic">
-    <div class="fp-hero-shade"></div>
-
-    <div class="fp-hero-inner">
-        <span class="pill">🩺 Find a Physiotherapist</span>
-
-        <h1>Find the right physiotherapist near you.</h1>
-
-        <p>
-            Search for physiotherapists by name, location,
-            specialization, education, or experience.
-        </p>
-    </div>
-</section>
-
+{% set search_form %}
 <section class="card search-box">
-    <h2>Find a Physiotherapist</h2>
+    <h2>{% if searched %}Search again{% else %}Find a Physiotherapist{% endif %}</h2>
 
     <p class="muted">
         You can search using any one field or combine multiple fields.
@@ -122,11 +105,12 @@
 
     </form>
 </section>
-
+{% endset %}
 
 {% if searched %}
+{# Someone has searched: show the matching physios first, then the search form to refine #}
 
-<section style="margin-top:30px;">
+<section class="fp-results">
 
     <h2>Physiotherapists</h2>
 
@@ -199,6 +183,32 @@
     {% endif %}
 
 </section>
+
+<div class="fp-refine">
+{{ search_form }}
+</div>
+
+{% else %}
+
+<section class="fp-hero ia-bleed">
+    <img class="fp-hero-img"
+         src="{{ url_for('static', filename='images/find-hero.jpg') }}"
+         alt="A physiotherapist helping a patient bend his knee in a bright clinic">
+    <div class="fp-hero-shade"></div>
+
+    <div class="fp-hero-inner">
+        <span class="pill">🩺 Find a Physiotherapist</span>
+
+        <h1>Find the right physiotherapist near you.</h1>
+
+        <p>
+            Search for physiotherapists by name, location,
+            specialization, education, or experience.
+        </p>
+    </div>
+</section>
+
+{{ search_form }}
 
 {% endif %}
 
