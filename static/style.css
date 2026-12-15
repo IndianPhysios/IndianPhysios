@@ -3164,6 +3164,29 @@ header.ux-page-head { border-bottom: 0; }
 .fp-results { margin-top: 30px; }
 .fp-refine { margin-top: 40px; }
 
+/* ---------- Dashboard: profile completion bar ---------- */
+.ux-progress-card { margin: 0 0 24px; }
+.ux-progress-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.ux-progress-head .ux-card-title { margin-top: 4px; font-size: 22px; }
+.ux-progress-head .ux-meta { margin: 6px 0 0; max-width: 560px; }
+.ux-progress { height: 12px; margin: 18px 0 10px; border-radius: 999px; background: var(--ux-blue-soft); overflow: hidden; }
+.ux-progress span { display: block; height: 100%; min-width: 12px; border-radius: inherit; background: linear-gradient(90deg, var(--ux-blue), #2e90fa); transition: width .4s ease; }
+.ux-progress-count { margin: 0 0 10px; color: var(--ux-muted); font-size: 14px; font-weight: 600; }
+.ux-progress-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.ux-progress-list a { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px 7px 8px; border: 1px solid var(--ux-line); border-radius: 999px; background: #fff; color: #344054; font-size: 14px; font-weight: 600; transition: border-color .15s ease, background-color .15s ease, color .15s ease; }
+.ux-progress-list a:hover { border-color: var(--ux-blue); background: var(--ux-blue-soft); color: var(--ux-blue); }
+.ux-progress-dot { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--ux-blue-soft); color: var(--ux-blue); font-weight: 800; line-height: 1; }
+.ux-progress-done { display: flex; align-items: center; gap: 14px; }
+.ux-progress-done .ux-meta { margin: 4px 0 0; }
+.ux-progress-check { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; background: #ecfdf3; color: #067647; font-size: 22px; font-weight: 800; }
+/* Jumping from the dashboard checklist highlights the field to fill, clear of the sticky header. */
+.formbox input[id^="field-"], .formbox textarea[id^="field-"] { scroll-margin-top: 140px; }
+.formbox input:target, .formbox textarea:target { border-color: var(--ux-blue); box-shadow: 0 0 0 3px rgba(23, 92, 211, .2); }
+@media (max-width: 640px) {
+    .ux-progress-head .btn { width: 100%; text-align: center; }
+    .ux-progress-list a { font-size: 13.5px; }
+}
+
 /* ===== VERIFIED BADGE (email verified + complete profile) ===== */
 .ux-verified { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; color: var(--ux-blue, #175cd3); font-weight: 700; line-height: 1; white-space: nowrap; }
 .ux-verified svg { width: 1.05em; height: 1.05em; flex: none; }
@@ -3172,17 +3195,6 @@ header.ux-page-head { border-bottom: 0; }
 .ux-verified-sm .ux-verified-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .ux-verified-lg { font-size: 14px; padding: 5px 10px 5px 7px; border-radius: 999px; background: var(--ux-blue-soft, #eaf2ff); }
 .ux-verified-lg svg { width: 18px; height: 18px; }
-h1 .ux-verified-lg { font-size: 15px; margin-left: 6px; }
-.ux-verified-off .ux-verified-seal { fill: #c3cad5; }
-.ux-verify-card { display: flex; flex-direction: column; gap: 12px; margin: 0 0 20px; }
-.ux-verify-card h2 { margin: 0 0 4px; font-size: 19px; }
-.ux-verify-card p { margin: 0; color: #4a5468; }
-.ux-verify-head { display: flex; gap: 12px; align-items: flex-start; }
-.ux-verify-head .ux-verified-lg { background: #f1f4f9; padding: 8px; }
-.ux-verify-head .ux-verified-lg svg { width: 24px; height: 24px; }
-.ux-verify-list { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
-.ux-verify-list li { padding: 4px 10px; border-radius: 999px; background: #fff6e5; color: #8a5300; font-size: 13px; font-weight: 600; }
-.ux-verify-card .btn { align-self: flex-start; }
-.ux-verify-done { flex-direction: row; align-items: center; flex-wrap: wrap; }
+h1 .ux-verified-lg, h2 .ux-verified-lg { font-size: 15px; margin-left: 6px; }
 .ux-verify-note { padding: 10px 12px; border-radius: 10px; background: #fff6e5; color: #6b4300; font-size: 14px; }
 .ux-verify-note-ok { background: #e8f6ee; color: #18804b; }

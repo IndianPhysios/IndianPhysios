@@ -731,7 +731,7 @@ def test_find_physio_results_come_before_search_form(client, appmod):
 # --- Verified badge (email verified + complete profile) --------------------
 
 FULL_PROFILE = {"name": "Riya Shah", "pincode": "380001", "phone": "9876543210", "qualification": "BPT",
-                "specialization": "Orthopedic", "clinic": "Shah Physio Clinic", "graduation_year": "2018",
+                "specialization": "Orthopedic", "experience": "6 years", "clinic": "Shah Physio Clinic", "graduation_year": "2018",
                 "birth_year": "1995", "state": "Gujarat", "city": "Ahmedabad", "bio": "Sports and knee rehab."}
 
 
@@ -746,12 +746,13 @@ def test_complete_profile_earns_verified_badge(appmod, client):
     uid = add_user(appmod, "riya@example.com", name="Riya Shah")
     token = login_as(client, uid)
     html = client.get("/dashboard").get_data(as_text=True)
-    assert "Complete your profile to get verified" in html
-    assert "your phone number" in html
+    assert "Reach 100% to get the" in html
+    assert "/profile/edit#field-phone" in html
     resp = client.post("/profile/edit", data={"csrf_token": token, **FULL_PROFILE}, follow_redirects=True)
     assert "you now have the Verified badge" in resp.get_data(as_text=True)
     assert badge_value(appmod, uid) == appmod.VERIFIED_AUTO
-    assert "Complete your profile to get verified" not in client.get("/dashboard").get_data(as_text=True)
+    dash = client.get("/dashboard").get_data(as_text=True)
+    assert "100% complete" in dash and 'class="ux-verified ' in dash
     found = client.get("/find-physio?city=Ahmedabad").get_data(as_text=True)
     assert 'class="ux-verified ' in found and "Riya Shah" in found
     assert 'class="ux-verified ' in client.get(f"/public-physio/{uid}").get_data(as_text=True)
@@ -773,14 +774,14 @@ def test_no_photo_means_no_badge(appmod, client):
     token = login_as(client, uid)
     client.post("/profile/edit", data={"csrf_token": token, **FULL_PROFILE})
     assert badge_value(appmod, uid) == 0
-    assert "a profile photo" in client.get("/dashboard").get_data(as_text=True)
+    assert "/profile/edit#field-photo" in client.get("/dashboard").get_data(as_text=True)
 
 
 def test_email_verification_grants_badge_for_complete_profile(appmod, client):
     uid = add_user(appmod, "riya@example.com", verified_email=0)
     c = appmod.db()
-    c.execute("UPDATE users SET phone=?,qualification=?,specialization=?,clinic=?,graduation_year=?,birth_year=?,bio=? WHERE id=?",
-              ("9876543210", "BPT", "Neuro", "Clinic", 2018, 1995, "Bio", uid))
+    c.execute("UPDATE users SET phone=?,qualification=?,specialization=?,experience=?,clinic=?,graduation_year=?,birth_year=?,bio=? WHERE id=?",
+              ("9876543210", "BPT", "Neuro", "3 years", "Clinic", 2018, 1995, "Bio", uid))
     c.execute("INSERT INTO verification_tokens(user_id,token,expires_at) VALUES(?,?,?)", (uid, "tok123", "2999-01-01T00:00:00"))
     c.commit(); c.close()
     assert appmod.sync_verified_badge(uid) == 0  # email not verified yet
@@ -798,7 +799,7 @@ def test_admin_verified_badge_is_never_removed_automatically(appmod, client):
 
 
 def test_startup_sync_backfills_existing_accounts(appmod):
-    complete = add_user(appmod, "full@example.com", qualification="BPT", specialization="Ortho", graduation_year=2018, birth_year=1995)
+    complete = add_user(appmod, "full@example.com", qualification="BPT", specialization="Ortho", experience="4 years", graduation_year=2018, birth_year=1995)
     partial = add_user(appmod, "part@example.com", verified_physio=2)  # stale auto badge, details missing
     c = appmod.db()
     c.execute("UPDATE users SET phone='9876543210',clinic='Clinic',bio='Bio' WHERE id=?", (complete,))
@@ -806,3 +807,48 @@ def test_startup_sync_backfills_existing_accounts(appmod):
     appmod.sync_all_verified_badges()
     assert badge_value(appmod, complete) == appmod.VERIFIED_AUTO
     assert badge_value(appmod, partial) == 0
+
+
+# --- Dashboard profile completion -----------------------------------------
+
+def test_profile_completion_counts_missing_items(appmod):
+    uid = add_user(appmod, "half@example.com", photo=True, specialization="Sports", qualification="BPT", city="Ahmedabad")
+    c = appmod.db(); u = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone(); c.close()
+    result = appmod.profile_completion(u)
+    missing = [m["field"] for m in result["missing"]]
+    assert missing == ["experience", "graduation_year", "birth_year", "clinic", "bio", "phone"]
+    assert result["done"] == 5 and result["total"] == 11 and result["percent"] == 45
+
+
+def test_dashboard_shows_progress_bar_and_links_missing_fields(appmod, client):
+    uid = add_user(appmod, "new@example.com", photo=False, city="", state="")
+    login_as(client, uid)
+    html = client.get("/dashboard").get_data(as_text=True)
+    assert "Profile 0% complete" in html
+    assert 'aria-valuenow="0"' in html
+    assert "/profile/edit#field-photo" in html and "/profile/edit#field-birth_year" in html
+    edit = client.get("/profile/edit").get_data(as_text=True)
+    for field in ("photo", "birth_year", "bio", "graduation_year"):
+        assert f'id="field-{field}"' in edit
+
+
+def test_dashboard_complete_profile(appmod, client):
+    uid = add_user(appmod, "full@example.com", photo=True, qualification="MPT", specialization="Neuro",
+                   experience="6 years", graduation_year=2016, birth_year=1994, city="Ahmedabad")
+    c = appmod.db(); c.execute("UPDATE users SET clinic=?, bio=?, phone=? WHERE id=?", ("Sanjivani Physio", "Neuro rehab.", "9876543210", uid)); c.commit(); c.close()
+    login_as(client, uid)
+    html = client.get("/dashboard").get_data(as_text=True)
+    assert "100% complete" in html
+    assert "#field-" not in html
+
+
+def test_stylesheet_braces_balanced():
+    """An unclosed @media block once hid every later rule on desktop."""
+    import re
+    css = open(os.path.join(ROOT, "static", "style.css")).read()
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    depth = 0
+    for ch in css:
+        depth += (ch == "{") - (ch == "}")
+        assert depth >= 0
+    assert depth == 0

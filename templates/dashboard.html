@@ -20,24 +20,34 @@
         </a>
     </section>
 
-    {% if user.verified_physio %}
-    <section class="ux-card ux-verify-card ux-verify-done">
-        {{ ui.verified(user, "lg") }}
-        <p>Your email is confirmed and your profile is complete. Patients and physios see the Verified badge next to your name.</p>
+    <!-- PROFILE COMPLETION -->
+    {% if completion.missing %}
+    <section class="ux-card ux-progress-card" aria-labelledby="profile-progress-title">
+        <div class="ux-progress-head">
+            <div>
+                <span class="ux-eyebrow">Your profile</span>
+                <h2 id="profile-progress-title" class="ux-card-title">Profile {{ completion.percent }}% complete</h2>
+                <p class="ux-meta">Reach 100% to get the <strong>✓ Verified</strong> badge next to your name. Complete profiles also get more patient inquiries and can appear in Top Physios.</p>
+            </div>
+            <a class="btn" href="{{ url_for('edit_profile') }}">Complete profile</a>
+        </div>
+        <div class="ux-progress" role="progressbar" aria-valuenow="{{ completion.percent }}" aria-valuemin="0" aria-valuemax="100" aria-label="Profile completion">
+            <span style="width: {{ completion.percent }}%"></span>
+        </div>
+        <p class="ux-progress-count">{{ completion.done }} of {{ completion.total }} done · still to add:</p>
+        <ul class="ux-progress-list">
+            {% for item in completion.missing %}
+            <li><a href="{{ url_for('edit_profile') }}#field-{{ item.field }}"><span class="ux-progress-dot" aria-hidden="true">+</span>{{ item.label }}</a></li>
+            {% endfor %}
+        </ul>
     </section>
     {% else %}
-    <section class="ux-card ux-verify-card">
-        <div class="ux-verify-head">
-            <span class="ux-verified ux-verified-lg ux-verified-off" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path class="ux-verified-seal" d="M12 1.8l2.4 1.8 3-.2.9 2.9 2.5 1.7-1 2.8 1 2.8-2.5 1.7-.9 2.9-3-.2L12 20.2l-2.4-1.8-3 .2-.9-2.9-2.5-1.7 1-2.8-1-2.8 2.5-1.7.9-2.9 3 .2z"/><path class="ux-verified-tick" d="M7.8 11.6l2.8 2.8 5.6-5.6"/></svg></span>
-            <div>
-                <h2>Complete your profile to get verified</h2>
-                <p>Your email is confirmed. Add the {{ verify_missing|length }} detail{% if verify_missing|length != 1 %}s{% endif %} below and the Verified badge appears next to your name automatically.</p>
-            </div>
+    <section class="ux-card ux-progress-card ux-progress-done">
+        <span class="ux-progress-check" aria-hidden="true">✓</span>
+        <div>
+            <h2 class="ux-card-title">Your profile is 100% complete {{ ui.verified(user, "lg") }}</h2>
+            <p class="ux-meta">{% if user.verified_physio %}Patients and physios see the Verified badge next to your name. Keep these details filled in to keep it.{% else %}Nice work. Keep it up to date so patients and colleagues see the latest.{% endif %}</p>
         </div>
-        <ul class="ux-verify-list">
-            {% for item in verify_missing %}<li>Add {{ item }}</li>{% endfor %}
-        </ul>
-        <a class="btn" href="{{ url_for('edit_profile') }}">Complete my profile</a>
     </section>
     {% endif %}
 

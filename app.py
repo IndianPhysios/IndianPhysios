@@ -370,31 +370,40 @@ def featured_missing(user):
     if years_after_graduation(user) is None: missing.append("the year you passed BPT")
     return missing
 
+# Profile completion bar on the dashboard. Each item is (field id on the edit page, label, check).
+PROFILE_CHECKLIST = (
+    ("photo", "Profile photo", lambda u: (u["photo"] or "").strip()),
+    ("qualification", "Highest qualification (MPT, BPT...)", lambda u: (u["qualification"] or "").strip()),
+    ("specialization", "Specialization", lambda u: (u["specialization"] or "").strip()),
+    ("experience", "Experience", lambda u: (u["experience"] or "").strip()),
+    ("graduation_year", "Year you passed BPT", lambda u: u["graduation_year"]),
+    ("birth_year", "Birth year (only your age is shown)", lambda u: u["birth_year"]),
+    ("city", "City", lambda u: (u["city"] or "").strip()),
+    ("clinic", "Clinic or workplace", lambda u: (u["clinic"] or "").strip()),
+    ("bio", "Professional bio", lambda u: (u["bio"] or "").strip()),
+    ("phone", "Phone number", lambda u: (u["phone"] or "").strip()),
+    ("state", "State", lambda u: (u["state"] or "").strip()),
+)
+
+def profile_completion(user):
+    """Percent complete plus the items still missing, for the dashboard progress bar."""
+    keys=set(user.keys())
+    missing=[{"field":f,"label":label} for f,label,check in PROFILE_CHECKLIST if f not in keys or not check(user)]
+    total=len(PROFILE_CHECKLIST)
+    return {"percent":round(100*(total-len(missing))/total),"done":total-len(missing),"total":total,"missing":missing}
+
 # Verified badge (Nij, Dec 15 2026): granted automatically once a physio has verified their email
-# and filled in every profile detail below. verified_physio values:
+# and filled in every item of the dashboard profile checklist (PROFILE_CHECKLIST) plus name and PIN code. verified_physio values:
 #   0 = not verified, 1 = verified by an admin (never removed automatically), 2 = verified automatically.
 VERIFIED_BY_ADMIN = 1
 VERIFIED_AUTO = 2
-VERIFIED_REQUIRED_FIELDS = [
-    ("photo", "a profile photo"),
-    ("name", "your full name"),
-    ("phone", "your phone number"),
-    ("qualification", "your highest qualification"),
-    ("specialization", "your specialization"),
-    ("clinic", "your clinic or workplace"),
-    ("graduation_year", "the year you passed BPT"),
-    ("birth_year", "your birth year"),
-    ("state", "your state"),
-    ("city", "your city"),
-    ("pincode", "your area PIN code"),
-    ("bio", "a short professional bio"),
-]
-
 def verification_missing(user):
-    """Profile details a physio still needs to fill in to earn the Verified badge."""
-    keys = user.keys()
-    return [label for field, label in VERIFIED_REQUIRED_FIELDS
-            if field not in keys or not str(user[field] if user[field] is not None else "").strip()]
+    """Labels of profile details still needed for the Verified badge: the dashboard checklist, plus name and PIN code."""
+    missing=[item["label"] for item in profile_completion(user)["missing"]]
+    keys=set(user.keys())
+    for field,label in (("name","Full name"),("pincode","PIN code")):
+        if field not in keys or not str(user[field] or "").strip(): missing.append(label)
+    return missing
 
 def verified_badge_value(user):
     if (user["verified_physio"] or 0) == VERIFIED_BY_ADMIN:
@@ -993,7 +1002,7 @@ def dashboard():
         unread_messages=unread_messages,
         unread_patient_inquiries=unread_patient_inquiries,
         unread_notifications=unread_notifications,
-        verify_missing=verification_missing(u)
+        completion=profile_completion(u)
     )
 
 REPORTABLE_TYPES = {"profile", "post", "job", "event", "message"}
