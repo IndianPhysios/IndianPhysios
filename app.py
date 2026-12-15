@@ -369,6 +369,26 @@ def featured_missing(user):
     if years_after_graduation(user) is None: missing.append("the year you passed BPT")
     return missing
 
+# Profile completion bar on the dashboard. Each item is (field id on the edit page, label, check).
+PROFILE_CHECKLIST = (
+    ("photo", "Profile photo", lambda u: (u["photo"] or "").strip()),
+    ("qualification", "Highest qualification (MPT, BPT...)", lambda u: (u["qualification"] or "").strip()),
+    ("specialization", "Specialization", lambda u: (u["specialization"] or "").strip()),
+    ("experience", "Experience", lambda u: (u["experience"] or "").strip()),
+    ("graduation_year", "Year you passed BPT", lambda u: u["graduation_year"]),
+    ("birth_year", "Birth year (only your age is shown)", lambda u: u["birth_year"]),
+    ("city", "City", lambda u: (u["city"] or "").strip()),
+    ("clinic", "Clinic or workplace", lambda u: (u["clinic"] or "").strip()),
+    ("bio", "Professional bio", lambda u: (u["bio"] or "").strip()),
+)
+
+def profile_completion(user):
+    """Percent complete plus the items still missing, for the dashboard progress bar."""
+    keys=set(user.keys())
+    missing=[{"field":f,"label":label} for f,label,check in PROFILE_CHECKLIST if f not in keys or not check(user)]
+    total=len(PROFILE_CHECKLIST)
+    return {"percent":round(100*(total-len(missing))/total),"done":total-len(missing),"total":total,"missing":missing}
+
 TOP_PHYSIOS_LIMIT = 12
 # Profiles created before Top Physios launched are featured with just a photo (Nij's exception, Dec 15 2026).
 # New sign-ups must opt in and have a complete profile.
@@ -928,7 +948,8 @@ def dashboard():
         event_count=event_count,
         unread_messages=unread_messages,
         unread_patient_inquiries=unread_patient_inquiries,
-        unread_notifications=unread_notifications
+        unread_notifications=unread_notifications,
+        completion=profile_completion(u)
     )
 
 REPORTABLE_TYPES = {"profile", "post", "job", "event", "message"}

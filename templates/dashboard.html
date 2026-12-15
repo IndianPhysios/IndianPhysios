@@ -20,6 +20,37 @@
         </a>
     </section>
 
+    <!-- PROFILE COMPLETION -->
+    {% if completion.missing %}
+    <section class="ux-card ux-progress-card" aria-labelledby="profile-progress-title">
+        <div class="ux-progress-head">
+            <div>
+                <span class="ux-eyebrow">Your profile</span>
+                <h2 id="profile-progress-title" class="ux-card-title">Profile {{ completion.percent }}% complete</h2>
+                <p class="ux-meta">Complete profiles get more patient inquiries and can appear in Top Physios on the homepage.</p>
+            </div>
+            <a class="btn" href="{{ url_for('edit_profile') }}">Complete profile</a>
+        </div>
+        <div class="ux-progress" role="progressbar" aria-valuenow="{{ completion.percent }}" aria-valuemin="0" aria-valuemax="100" aria-label="Profile completion">
+            <span style="width: {{ completion.percent }}%"></span>
+        </div>
+        <p class="ux-progress-count">{{ completion.done }} of {{ completion.total }} done · still to add:</p>
+        <ul class="ux-progress-list">
+            {% for item in completion.missing %}
+            <li><a href="{{ url_for('edit_profile') }}#field-{{ item.field }}"><span class="ux-progress-dot" aria-hidden="true">+</span>{{ item.label }}</a></li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% else %}
+    <section class="ux-card ux-progress-card ux-progress-done">
+        <span class="ux-progress-check" aria-hidden="true">✓</span>
+        <div>
+            <h2 class="ux-card-title">Your profile is 100% complete</h2>
+            <p class="ux-meta">Nice work. Keep it up to date so patients and colleagues see the latest.</p>
+        </div>
+    </section>
+    {% endif %}
+
     {{ ui.push_card(push_public_key, csrf_token) }}
 
     <!-- QUICK ACTIONS -->
