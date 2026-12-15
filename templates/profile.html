@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 
 {% block title %}{{user.name}} · Indian Physios{% endblock %}
 
@@ -32,9 +33,7 @@
                         <span class="verified-badge">✓ Email verified</span>
                     {% endif %}
 
-                    {% if user.verified_physio %}
-                        <span class="verified-badge professional">✓ Professional verified</span>
-                    {% endif %}
+                    {{ ui.verified(user, "lg") }}
                 </div>
 
                 <p class="profile-title">

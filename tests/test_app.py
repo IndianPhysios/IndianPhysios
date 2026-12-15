@@ -229,7 +229,7 @@ def test_verified_physio_badge_and_ordering(appmod, client):
     add_user(appmod, "a@example.com", name="Aaron", verified_physio=0)
     add_user(appmod, "z@example.com", name="Zara", verified_physio=1)
     html = client.get("/find-physio?state=Gujarat").get_data(as_text=True)
-    assert "Verified physiotherapist" in html
+    assert html.count('class="ux-verified ') == 1
     assert html.index("Zara") < html.index("Aaron")
 
 
@@ -726,3 +726,83 @@ def test_find_physio_results_come_before_search_form(client, appmod):
     assert "find-hero.jpg" not in html
     plain = client.get("/find-physio").get_data(as_text=True)
     assert "find-hero.jpg" in plain and "<h2>Physiotherapists</h2>" not in plain
+
+
+# --- Verified badge (email verified + complete profile) --------------------
+
+FULL_PROFILE = {"name": "Riya Shah", "pincode": "380001", "phone": "9876543210", "qualification": "BPT",
+                "specialization": "Orthopedic", "clinic": "Shah Physio Clinic", "graduation_year": "2018",
+                "birth_year": "1995", "state": "Gujarat", "city": "Ahmedabad", "bio": "Sports and knee rehab."}
+
+
+def badge_value(mod, uid):
+    c = mod.db()
+    v = c.execute("SELECT verified_physio FROM users WHERE id=?", (uid,)).fetchone()["verified_physio"]
+    c.close()
+    return v
+
+
+def test_complete_profile_earns_verified_badge(appmod, client):
+    uid = add_user(appmod, "riya@example.com", name="Riya Shah")
+    token = login_as(client, uid)
+    html = client.get("/dashboard").get_data(as_text=True)
+    assert "Complete your profile to get verified" in html
+    assert "your phone number" in html
+    resp = client.post("/profile/edit", data={"csrf_token": token, **FULL_PROFILE}, follow_redirects=True)
+    assert "you now have the Verified badge" in resp.get_data(as_text=True)
+    assert badge_value(appmod, uid) == appmod.VERIFIED_AUTO
+    assert "Complete your profile to get verified" not in client.get("/dashboard").get_data(as_text=True)
+    found = client.get("/find-physio?city=Ahmedabad").get_data(as_text=True)
+    assert 'class="ux-verified ' in found and "Riya Shah" in found
+    assert 'class="ux-verified ' in client.get(f"/public-physio/{uid}").get_data(as_text=True)
+
+
+def test_missing_detail_or_cleared_detail_means_no_badge(appmod, client):
+    uid = add_user(appmod, "riya@example.com")
+    token = login_as(client, uid)
+    client.post("/profile/edit", data={"csrf_token": token, **dict(FULL_PROFILE, bio="")})
+    assert badge_value(appmod, uid) == 0
+    client.post("/profile/edit", data={"csrf_token": token, **FULL_PROFILE})
+    assert badge_value(appmod, uid) == appmod.VERIFIED_AUTO
+    client.post("/profile/edit", data={"csrf_token": token, **dict(FULL_PROFILE, clinic="")})
+    assert badge_value(appmod, uid) == 0
+
+
+def test_no_photo_means_no_badge(appmod, client):
+    uid = add_user(appmod, "riya@example.com", photo=False)
+    token = login_as(client, uid)
+    client.post("/profile/edit", data={"csrf_token": token, **FULL_PROFILE})
+    assert badge_value(appmod, uid) == 0
+    assert "a profile photo" in client.get("/dashboard").get_data(as_text=True)
+
+
+def test_email_verification_grants_badge_for_complete_profile(appmod, client):
+    uid = add_user(appmod, "riya@example.com", verified_email=0)
+    c = appmod.db()
+    c.execute("UPDATE users SET phone=?,qualification=?,specialization=?,clinic=?,graduation_year=?,birth_year=?,bio=? WHERE id=?",
+              ("9876543210", "BPT", "Neuro", "Clinic", 2018, 1995, "Bio", uid))
+    c.execute("INSERT INTO verification_tokens(user_id,token,expires_at) VALUES(?,?,?)", (uid, "tok123", "2999-01-01T00:00:00"))
+    c.commit(); c.close()
+    assert appmod.sync_verified_badge(uid) == 0  # email not verified yet
+    client.get("/verify/tok123")
+    assert badge_value(appmod, uid) == appmod.VERIFIED_AUTO
+
+
+def test_admin_verified_badge_is_never_removed_automatically(appmod, client):
+    uid = add_user(appmod, "riya@example.com", verified_physio=1)
+    token = login_as(client, uid)
+    client.post("/profile/edit", data={"csrf_token": token, "name": "Riya", "pincode": "380001"})
+    assert badge_value(appmod, uid) == appmod.VERIFIED_BY_ADMIN
+    appmod.sync_all_verified_badges()
+    assert badge_value(appmod, uid) == appmod.VERIFIED_BY_ADMIN
+
+
+def test_startup_sync_backfills_existing_accounts(appmod):
+    complete = add_user(appmod, "full@example.com", qualification="BPT", specialization="Ortho", graduation_year=2018, birth_year=1995)
+    partial = add_user(appmod, "part@example.com", verified_physio=2)  # stale auto badge, details missing
+    c = appmod.db()
+    c.execute("UPDATE users SET phone='9876543210',clinic='Clinic',bio='Bio' WHERE id=?", (complete,))
+    c.commit(); c.close()
+    appmod.sync_all_verified_badges()
+    assert badge_value(appmod, complete) == appmod.VERIFIED_AUTO
+    assert badge_value(appmod, partial) == 0

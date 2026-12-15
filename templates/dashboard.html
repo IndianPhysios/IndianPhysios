@@ -20,6 +20,27 @@
         </a>
     </section>
 
+    {% if user.verified_physio %}
+    <section class="ux-card ux-verify-card ux-verify-done">
+        {{ ui.verified(user, "lg") }}
+        <p>Your email is confirmed and your profile is complete. Patients and physios see the Verified badge next to your name.</p>
+    </section>
+    {% else %}
+    <section class="ux-card ux-verify-card">
+        <div class="ux-verify-head">
+            <span class="ux-verified ux-verified-lg ux-verified-off" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path class="ux-verified-seal" d="M12 1.8l2.4 1.8 3-.2.9 2.9 2.5 1.7-1 2.8 1 2.8-2.5 1.7-.9 2.9-3-.2L12 20.2l-2.4-1.8-3 .2-.9-2.9-2.5-1.7 1-2.8-1-2.8 2.5-1.7.9-2.9 3 .2z"/><path class="ux-verified-tick" d="M7.8 11.6l2.8 2.8 5.6-5.6"/></svg></span>
+            <div>
+                <h2>Complete your profile to get verified</h2>
+                <p>Your email is confirmed. Add the {{ verify_missing|length }} detail{% if verify_missing|length != 1 %}s{% endif %} below and the Verified badge appears next to your name automatically.</p>
+            </div>
+        </div>
+        <ul class="ux-verify-list">
+            {% for item in verify_missing %}<li>Add {{ item }}</li>{% endfor %}
+        </ul>
+        <a class="btn" href="{{ url_for('edit_profile') }}">Complete my profile</a>
+    </section>
+    {% endif %}
+
     {{ ui.push_card(push_public_key, csrf_token) }}
 
     <!-- QUICK ACTIONS -->

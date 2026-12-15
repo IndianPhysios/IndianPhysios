@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 
 {% block title %}Indian Physios · Find a trusted physiotherapist near you{% endblock %}
 
@@ -84,8 +85,7 @@
                             {% if p.passed_label %}<span class="tp-years">{{ p.passed_label }}</span>{% endif %}
                             {% if p.age %}<span class="tp-years">Age {{ p.age }}</span>{% endif %}
                         </div>
-                        <h3>{{ p.name }}</h3>
-                        {% if p.verified_physio %}<p class="ia-verified">Verified physiotherapist</p>{% endif %}
+                        <h3>{{ p.name }} {{ ui.verified(p) }}</h3>
                         <p>{{ [p.specialization, p.city] | select | join(' · ') }}</p>
                     </div>
                 </a>
@@ -125,8 +125,7 @@
                 <a class="ia-card" href="{{ url_for('public_physio', user_id=p.id) }}">
                     <img src="{{ url_for('profile_media', user_id=p.id) }}" alt="{{ p.name }}">
                     <div class="ia-card-body">
-                        <h3>{{ p.name }}</h3>
-                        {% if p.verified_physio %}<p class="ia-verified">Verified physiotherapist</p>{% endif %}
+                        <h3>{{ p.name }} {{ ui.verified(p) }}</h3>
                         <p>{{ [p.specialization, p.city, p.experience] | select | join(' · ') }}</p>
                     </div>
                 </a>

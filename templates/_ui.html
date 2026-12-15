@@ -50,3 +50,8 @@
 <script src="{{ url_for('static', filename='push.js') }}" defer></script>
 {% endif %}
 {%- endmacro %}
+
+{# Verified badge: email verified + complete profile (or verified by an admin). size: "sm" next to a name, "lg" as a pill. #}
+{% macro verified(user, size="sm") -%}
+{% if user.verified_physio %}<span class="ux-verified ux-verified-{{ size }}" title="Verified on Indian Physios: email confirmed and profile complete"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="ux-verified-seal" d="M12 1.8l2.4 1.8 3-.2.9 2.9 2.5 1.7-1 2.8 1 2.8-2.5 1.7-.9 2.9-3-.2L12 20.2l-2.4-1.8-3 .2-.9-2.9-2.5-1.7 1-2.8-1-2.8 2.5-1.7.9-2.9 3 .2z"/><path class="ux-verified-tick" d="M7.8 11.6l2.8 2.8 5.6-5.6"/></svg><span class="ux-verified-text">Verified</span></span>{% endif %}
+{%- endmacro %}

@@ -258,6 +258,7 @@ def init_db():
 
     c.commit(); c.close()
     sync_existing_photos()
+    sync_all_verified_badges()
 
 
 def sync_existing_photos():
@@ -368,6 +369,64 @@ def featured_missing(user):
     if not (user["city"] or "").strip(): missing.append("your city")
     if years_after_graduation(user) is None: missing.append("the year you passed BPT")
     return missing
+
+# Verified badge (Nij, Dec 15 2026): granted automatically once a physio has verified their email
+# and filled in every profile detail below. verified_physio values:
+#   0 = not verified, 1 = verified by an admin (never removed automatically), 2 = verified automatically.
+VERIFIED_BY_ADMIN = 1
+VERIFIED_AUTO = 2
+VERIFIED_REQUIRED_FIELDS = [
+    ("photo", "a profile photo"),
+    ("name", "your full name"),
+    ("phone", "your phone number"),
+    ("qualification", "your highest qualification"),
+    ("specialization", "your specialization"),
+    ("clinic", "your clinic or workplace"),
+    ("graduation_year", "the year you passed BPT"),
+    ("birth_year", "your birth year"),
+    ("state", "your state"),
+    ("city", "your city"),
+    ("pincode", "your area PIN code"),
+    ("bio", "a short professional bio"),
+]
+
+def verification_missing(user):
+    """Profile details a physio still needs to fill in to earn the Verified badge."""
+    keys = user.keys()
+    return [label for field, label in VERIFIED_REQUIRED_FIELDS
+            if field not in keys or not str(user[field] if user[field] is not None else "").strip()]
+
+def verified_badge_value(user):
+    if (user["verified_physio"] or 0) == VERIFIED_BY_ADMIN:
+        return VERIFIED_BY_ADMIN
+    return VERIFIED_AUTO if user["verified_email"] and not verification_missing(user) else 0
+
+def sync_verified_badge(user_id):
+    """Grant or remove the automatic Verified badge for one user. Returns the stored value."""
+    c = db()
+    try:
+        u = c.execute(f"SELECT {USER_COLUMNS} FROM users WHERE id=?", (user_id,)).fetchone()
+        if not u: return 0
+        value = verified_badge_value(u)
+        if (u["verified_physio"] or 0) != value:
+            c.execute("UPDATE users SET verified_physio=? WHERE id=?", (value, user_id)); c.commit()
+        return value
+    finally:
+        c.close()
+
+def sync_all_verified_badges():
+    """Bring every account's automatic badge up to date (runs at start-up; admin-verified accounts are untouched)."""
+    c = db()
+    try:
+        rows = c.execute(f"SELECT {USER_COLUMNS} FROM users WHERE COALESCE(verified_physio,0)<>?", (VERIFIED_BY_ADMIN,)).fetchall()
+        changed = 0
+        for u in rows:
+            value = verified_badge_value(u)
+            if (u["verified_physio"] or 0) != value:
+                c.execute("UPDATE users SET verified_physio=? WHERE id=?", (value, u["id"])); changed += 1
+        if changed: c.commit()
+    finally:
+        c.close()
 
 TOP_PHYSIOS_LIMIT = 12
 # Profiles created before Top Physios launched are featured with just a photo (Nij's exception, Dec 15 2026).
@@ -693,7 +752,8 @@ def verify_email(token):
     c=db(); row=c.execute("SELECT user_id,expires_at FROM verification_tokens WHERE token=?",(token,)).fetchone()
     if not row: c.close(); flash("Invalid or expired verification link.","error"); return redirect(url_for("login"))
     if datetime.fromisoformat(row["expires_at"]) < datetime.utcnow(): c.execute("DELETE FROM verification_tokens WHERE token=?",(token,)); c.commit(); c.close(); flash("This verification link has expired.","error"); return redirect(url_for("login"))
-    c.execute("UPDATE users SET verified_email=1 WHERE id=?",(row["user_id"],)); c.execute("DELETE FROM verification_tokens WHERE token=?",(token,)); c.commit(); c.close(); flash("Email verified. You can now log in.","success"); return redirect(url_for("login"))
+    c.execute("UPDATE users SET verified_email=1 WHERE id=?",(row["user_id"],)); c.execute("DELETE FROM verification_tokens WHERE token=?",(token,)); c.commit(); c.close()
+    sync_verified_badge(row["user_id"]); flash("Email verified. You can now log in.","success"); return redirect(url_for("login"))
 
 @app.route("/login",methods=["GET","POST"])
 def login():
@@ -857,8 +917,12 @@ def edit_profile():
         years,year_error=read_year_fields(request.form)
         if year_error: flash(year_error,"error"); return redirect(url_for("edit_profile"))
         feature_on_home=1 if request.form.get("feature_on_home") else 0
-        c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=COALESCE(?,photo_data),photo_mime=?,graduation_year=?,mpt_year=?,birth_year=?,feature_on_home=? WHERE id=?",(clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,u["id"])); c.commit(); c.close(); flash("Profile updated successfully.","success"); return redirect(url_for("profile",user_id=u["id"]))
-    return render_template("edit_profile.html",user=u,feature_missing=[] if is_legacy_profile(u) else featured_missing(u))
+        c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=COALESCE(?,photo_data),photo_mime=?,graduation_year=?,mpt_year=?,birth_year=?,feature_on_home=? WHERE id=?",(clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,u["id"])); c.commit(); c.close()
+        was_verified=bool(u["verified_physio"]); verified=sync_verified_badge(u["id"])
+        if verified and not was_verified: flash("Profile updated. Your profile is complete, so you now have the Verified badge.","success")
+        else: flash("Profile updated successfully.","success")
+        return redirect(url_for("profile",user_id=u["id"]))
+    return render_template("edit_profile.html",user=u,feature_missing=[] if is_legacy_profile(u) else featured_missing(u),verify_missing=verification_missing(u))
 
 @app.route("/media/profile/<int:user_id>")
 def profile_media(user_id):
@@ -928,7 +992,8 @@ def dashboard():
         event_count=event_count,
         unread_messages=unread_messages,
         unread_patient_inquiries=unread_patient_inquiries,
-        unread_notifications=unread_notifications
+        unread_notifications=unread_notifications,
+        verify_missing=verification_missing(u)
     )
 
 REPORTABLE_TYPES = {"profile", "post", "job", "event", "message"}
