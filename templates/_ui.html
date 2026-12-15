@@ -55,3 +55,20 @@
 {% macro verified(user, size="sm") -%}
 {% if user.verified_physio %}<span class="ux-verified ux-verified-{{ size }}" title="Verified on Indian Physios: email confirmed and profile complete"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="ux-verified-seal" d="M12 1.8l2.4 1.8 3-.2.9 2.9 2.5 1.7-1 2.8 1 2.8-2.5 1.7-.9 2.9-3-.2L12 20.2l-2.4-1.8-3 .2-.9-2.9-2.5-1.7 1-2.8-1-2.8 2.5-1.7.9-2.9 3 .2z"/><path class="ux-verified-tick" d="M7.8 11.6l2.8 2.8 5.6-5.6"/></svg><span class="ux-verified-text">Verified</span></span>{% endif %}
 {%- endmacro %}
+
+{# WhatsApp share: opens WhatsApp (app on phones, WhatsApp Web on computers) with the text filled in. #}
+{% macro whatsapp_button(text, label="Share on WhatsApp", extra_class="") -%}
+<a class="btn ux-wa-btn {{ extra_class }}" href="{{ whatsapp_url(text) }}" target="_blank" rel="noopener">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5a9.5 9.5 0 0 0-8.2 14.3L2.5 21.5l4.8-1.3A9.5 9.5 0 1 0 12 2.5z"/><path class="ux-wa-phone" d="M8.6 7.4c.2-.4.5-.4.8-.4h.5c.2 0 .4 0 .6.4l.8 1.9c.1.2.1.4 0 .6l-.6.8c-.1.2-.1.4 0 .6.7 1.2 1.6 2.1 2.9 2.8.2.1.4.1.6-.1l.8-.9c.2-.2.4-.2.6-.1l1.8.9c.3.1.4.3.4.5 0 .6-.3 1.5-1.1 1.9-.8.4-1.8.5-3.6-.3-2.2-1-3.8-3-4.4-4.2-.6-1.2-.6-2.3.1-3.2z"/></svg>
+    <span>{{ label }}</span>
+</a>
+{%- endmacro %}
+
+{# A link the physio can copy and paste anywhere (SMS, email, Instagram bio). #}
+{% macro copy_link(url, field_id, label="Link") -%}
+<div class="ux-copy">
+    <label class="ux-sr" for="{{ field_id }}">{{ label }}</label>
+    <input id="{{ field_id }}" type="text" value="{{ url }}" readonly onclick="this.select()">
+    <button class="btn ghost small" type="button" data-copy="{{ url }}">Copy link</button>
+</div>
+{%- endmacro %}

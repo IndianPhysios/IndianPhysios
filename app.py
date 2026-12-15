@@ -9,7 +9,7 @@ from functools import wraps
 from flask import Flask, render_template, request, redirect, url_for, session, flash, abort, send_file, g, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
-from urllib.parse import urlparse
+from urllib.parse import urlparse, quote
 from io import BytesIO
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -565,6 +565,33 @@ def time_ago(value):
     return nice_date(when)
 
 
+
+# --- Sharing on WhatsApp ---------------------------------------------------
+# Links shared outside the site must be absolute, so use APP_BASE_URL when it is set.
+def site_url(endpoint, **values):
+    return (APP_BASE_URL or request.host_url.rstrip("/")) + url_for(endpoint, **values)
+
+def whatsapp_url(text):
+    # wa.me with no number opens WhatsApp's "choose a chat" screen with the text filled in.
+    return "https://wa.me/?text=" + quote(text, safe="")
+
+def profile_share_text(user, own=False):
+    link = site_url("public_physio", user_id=user["id"])
+    if own:
+        return f"Check out my physiotherapy profile on Indian Physios: {link}"
+    place = f" in {user['city']}" if user["city"] else ""
+    return f"Check out {user['name']}, physiotherapist{place}, on Indian Physios: {link}"
+
+def invite_link(user):
+    return site_url("register", ref=user["id"])
+
+def invite_text(user):
+    return ("Join me on Indian Physios, India's free community for physiotherapists. "
+            f"Connect with colleagues, find jobs and get patient inquiries: {invite_link(user)}")
+
+app.jinja_env.globals.update(site_url=site_url, whatsapp_url=whatsapp_url, profile_share_text=profile_share_text,
+                             invite_link=invite_link, invite_text=invite_text)
+
 app.add_template_filter(initials, "initials")
 app.add_template_filter(nice_date, "nicedate")
 app.add_template_filter(time_ago, "ago")
@@ -754,7 +781,11 @@ def register():
         flash("Account created. Check your email for the verification link." if sent else "Account created. Email is not configured yet; the verification link was printed in the server log.","success")
         if not sent: print("VERIFICATION LINK:",link)
         return redirect(url_for("login"))
-    return render_template("register.html")
+    inviter=None
+    ref=request.args.get("ref","")
+    if ref.isdigit():
+        inviter=public_profile(int(ref))
+    return render_template("register.html",inviter=inviter)
 
 @app.route("/verify/<token>")
 def verify_email(token):
@@ -1002,6 +1033,8 @@ def dashboard():
         unread_messages=unread_messages,
         unread_patient_inquiries=unread_patient_inquiries,
         unread_notifications=unread_notifications,
+        # Only offer "Share my profile" when the public profile page actually opens for others.
+        profile_is_public=public_profile(u["id"]) is not None,
         completion=profile_completion(u)
     )
 
@@ -1087,7 +1120,8 @@ def profile(user_id):
     if not u: abort(404)
     viewer=current_user()
     if moderation_status("profile", user_id) == "hidden" and (not viewer or viewer["role"] not in STAFF_ROLES) and (not viewer or viewer["id"] != user_id): abort(404)
-    return render_template("profile.html",user=u)
+    own_public=bool(viewer and viewer["id"]==user_id and public_profile(user_id))
+    return render_template("profile.html",user=u,profile_is_public=own_public)
 
 @app.route("/directory")
 def directory():
@@ -1188,10 +1222,9 @@ def find_physio():
         searched=searched
     )
 
-@app.route("/public-physio/<int:user_id>")
-def public_physio(user_id):
+def public_profile(user_id):
+    # The patient-facing profile: only verified, active, visible physio accounts (never staff).
     c = db()
-
     user = c.execute("""
         SELECT id, name, specialization, education,
                experience, city, state, pincode,
@@ -1201,8 +1234,12 @@ def public_physio(user_id):
           AND COALESCE(role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(email)<>?
           AND COALESCE((SELECT status FROM content_moderation cm WHERE cm.content_type='profile' AND cm.content_id=users.id),'visible')='visible'
     """, (user_id, admin_email())).fetchone()
-
     c.close()
+    return user
+
+@app.route("/public-physio/<int:user_id>")
+def public_physio(user_id):
+    user = public_profile(user_id)
 
     if not user:
         abort(404)
