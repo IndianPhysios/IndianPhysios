@@ -380,10 +380,19 @@ def test_top_physios_only_consenting_complete_profiles(client, appmod):
         assert name not in html
 
 
-def test_top_physios_hidden_when_nobody_opted_in(client, appmod):
+def test_photo_cards_fallback_when_nobody_opted_in(client, appmod):
     add_user(appmod, "a@example.com", name="Quiet Physio", specialization="Ortho", graduation_year=2016)
+    add_user(appmod, "b@example.com", name="No Photo Physio", photo=False)
     html = client.get("/").get_data(as_text=True)
-    assert "Top Physios" not in html and "Quiet Physio" not in html
+    assert "Top Physios" not in html and "Physiotherapists on Indian Physios" in html
+    assert "Quiet Physio" in html and "No Photo Physio" not in html
+
+
+def test_fallback_replaced_once_someone_opts_in(client, appmod):
+    add_user(appmod, "a@example.com", name="Quiet Physio", specialization="Ortho", graduation_year=2016)
+    add_user(appmod, "b@example.com", name="Optin Physio", specialization="Ortho", graduation_year=2016, feature_on_home=1)
+    html = client.get("/").get_data(as_text=True)
+    assert "Top Physios" in html and "Optin Physio" in html and "Quiet Physio" not in html
 
 
 def test_top_physios_rank_mpt_then_bpt_then_experience(client, appmod):

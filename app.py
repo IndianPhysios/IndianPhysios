@@ -448,7 +448,15 @@ def home():
     # Rank: MPT before BPT, then more years after graduation first; ties are shuffled so the order changes between visits.
     random.shuffle(eligible)
     featured=sorted(eligible,key=lambda p:(-p["degree_rank"],-(p["years"] or 0)))
-    c.close(); return render_template("home.html",counts=counts,featured=featured)
+    # Until any physio opts in to Top Physios, keep showing the earlier photo cards (physios with a photo).
+    fallback=[]
+    if not featured:
+        fallback=c.execute("""SELECT users.id,users.name,users.specialization,users.experience,users.city,users.state,users.verified_physio FROM users
+            LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id
+            WHERE COALESCE(cm.status,'visible')='visible' AND users.verified_email=1 AND users.disabled=0
+            AND COALESCE(users.role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(users.email)<>?
+            AND COALESCE(users.photo,'')<>'' ORDER BY users.verified_physio DESC, users.id DESC LIMIT 3""",(admin_email(),)).fetchall()
+    c.close(); return render_template("home.html",counts=counts,featured=featured,fallback=fallback)
 
 @app.route("/register",methods=["GET","POST"])
 def register():
