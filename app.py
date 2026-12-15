@@ -1,4 +1,4 @@
-import os, re, random, secrets, sqlite3, smtplib, json, urllib.request, urllib.error
+import os, re, random, secrets, sqlite3, smtplib, json, time, urllib.request, urllib.error
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -6,7 +6,7 @@ from email.message import EmailMessage
 from datetime import datetime, timedelta
 from functools import wraps
 
-from flask import Flask, render_template, request, redirect, url_for, session, flash, abort, send_file
+from flask import Flask, render_template, request, redirect, url_for, session, flash, abort, send_file, g
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from urllib.parse import urlparse
@@ -33,6 +33,8 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=IS_PRODUCTION,
     MAX_CONTENT_LENGTH=5 * 1024 * 1024,
+    # Static files without a ?v= version (for example images named inside style.css) are cached for a day.
+    SEND_FILE_MAX_AGE_DEFAULT=86400,
 )
 
 # Optional PostgreSQL support for production hosting. Local development remains SQLite.
@@ -44,6 +46,10 @@ except ImportError:
     psycopg = None
     dict_row = None
     UniqueViolation = PGIntegrityError = ()
+try:
+    from psycopg_pool import ConnectionPool
+except ImportError:
+    ConnectionPool = None
 
 class CursorAdapter:
     def __init__(self, cursor, postgres=False):
@@ -58,28 +64,105 @@ class CursorAdapter:
         row = self._cursor.connection.execute("SELECT LASTVAL() AS id").fetchone()
         return row["id"] if isinstance(row, dict) else row[0]
 
+_READ_PREFIXES = ("SELECT", "WITH")
+
 class DBAdapter:
-    def __init__(self, conn, postgres=False):
-        self.conn, self.postgres = conn, postgres
+    def __init__(self, conn, postgres=False, pool=None):
+        self.conn, self.postgres, self.pool = conn, postgres, pool
+        self.closed = False
     def _sql(self, sql):
         return sql.replace("?", "%s") if self.postgres else sql
+    def _begin_for_write(self, sql):
+        # Pooled connections run reads on their own (no BEGIN/ROLLBACK round trips to the far-away
+        # database). A write opens a real transaction that lasts until commit() or rollback(),
+        # exactly as before.
+        if self.pool is not None and not sql.lstrip().upper().startswith(_READ_PREFIXES):
+            if self.conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE:
+                self.conn.execute("BEGIN")
     def execute(self, sql, params=()):
+        self._begin_for_write(sql)
         return CursorAdapter(self.conn.execute(self._sql(sql), params), self.postgres)
     def executescript(self, script):
         if self.postgres:
             for statement in [s.strip() for s in script.split(";") if s.strip()]:
+                self._begin_for_write(statement)
                 self.conn.execute(statement)
         else:
             self.conn.executescript(script)
-    def commit(self): self.conn.commit()
-    def rollback(self): self.conn.rollback()
-    def close(self): self.conn.close()
+    def _in_transaction(self):
+        return self.conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
+    def commit(self):
+        if self.pool is not None:
+            if self._in_transaction(): self.conn.execute("COMMIT")
+        else:
+            self.conn.commit()
+        try: g.pop("_current_user", None)  # a write may have changed the signed-in user
+        except RuntimeError: pass
+    def rollback(self):
+        if self.pool is not None:
+            if self._in_transaction(): self.conn.execute("ROLLBACK")
+        else:
+            self.conn.rollback()
+    def close(self):
+        if self.closed: return
+        self.closed = True
+        if self.pool is not None:
+            # Anything left uncommitted is rolled back, as closing a connection did before.
+            try: self.rollback()
+            except Exception: pass
+            _last_used[id(self.conn)] = time.monotonic()
+            self.pool.putconn(self.conn)
+        else:
+            self.conn.close()
 
+
+# The database (Supabase, Mumbai) is far from the web server (Render, Virginia): each round trip
+# takes about 0.2 s and opening a connection takes about a second. So keep a few connections
+# open, reuse them, and avoid round trips that do no work.
+_pg_pool = None
+_last_used = {}
+
+def _check_connection(conn):
+    # Skip the health-check round trip for a connection that was used in the last 30 seconds.
+    if time.monotonic() - _last_used.get(id(conn), 0) < 30:
+        return
+    ConnectionPool.check_connection(conn)
+
+def _configure_connection(conn):
+    conn.autocommit = True
+
+def _postgres_pool():
+    global _pg_pool
+    if _pg_pool is None:
+        url = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+        _pg_pool = ConnectionPool(
+            url,
+            min_size=int(os.environ.get("DB_POOL_MIN", "2")),
+            max_size=int(os.environ.get("DB_POOL_MAX", "10")),
+            max_idle=300,
+            # prepare_threshold=None: Supabase's transaction pooler does not support prepared statements.
+            kwargs={"row_factory": dict_row, "prepare_threshold": None},
+            configure=_configure_connection,
+            check=_check_connection,
+            open=True,
+        )
+    return _pg_pool
+
+def _track(adapter):
+    # Connections a request forgets to close are returned when the request ends.
+    try:
+        g.setdefault("_db_handles", []).append(adapter)
+    except RuntimeError:
+        pass  # outside a request (start-up)
+    return adapter
 
 def db():
     if DATABASE_URL:
         if psycopg is None:
             raise RuntimeError("PostgreSQL is configured but psycopg is not installed.")
+        if ConnectionPool is not None:
+            pool = _postgres_pool()
+            return _track(DBAdapter(pool.getconn(), True, pool))
         url = DATABASE_URL.replace("postgres://", "postgresql://", 1)
         return DBAdapter(psycopg.connect(url, row_factory=dict_row), True)
     c = sqlite3.connect(DB)
@@ -325,8 +408,28 @@ def security_checks():
         if request.content_length and request.content_length > 3 * 1024 * 1024:
             abort(413)
 
+@app.teardown_appcontext
+def release_db_handles(exc):
+    for adapter in g.pop("_db_handles", []):
+        try: adapter.close()
+        except Exception: pass
+
+_static_versions = {}
+
+@app.url_defaults
+def static_version(endpoint, values):
+    # Add ?v=<file time> to static URLs so browsers can cache them for a year and still get changes at once.
+    if endpoint == "static" and "filename" in values and "v" not in values:
+        name = values["filename"]
+        if name not in _static_versions:
+            try: _static_versions[name] = int(os.path.getmtime(os.path.join(app.static_folder, name)))
+            except OSError: _static_versions[name] = 0
+        if _static_versions[name]: values["v"] = _static_versions[name]
+
 @app.after_request
 def security_headers(response):
+    if request.endpoint == "static" and request.args.get("v") and response.status_code in (200, 304):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
@@ -397,27 +500,39 @@ def inject():
     u=current_user(); unread=unread_notifications=0
     if u:
         c=db()
-        unread=c.execute("SELECT COUNT(*) AS n FROM messages WHERE receiver_id=? AND read_at IS NULL",(u["id"],)).fetchone()["n"]
-        unread_patient=c.execute("SELECT COUNT(*) AS n FROM patient_inquiries WHERE physio_id=? AND read_at IS NULL",(u["id"],)).fetchone()["n"]
-        unread += unread_patient
-        unread_notifications=c.execute("SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read_at IS NULL",(u["id"],)).fetchone()["n"]
+        # One round trip for all three badges.
+        row=c.execute("""SELECT (SELECT COUNT(*) FROM messages WHERE receiver_id=? AND read_at IS NULL) AS m,
+            (SELECT COUNT(*) FROM patient_inquiries WHERE physio_id=? AND read_at IS NULL) AS p,
+            (SELECT COUNT(*) FROM notifications WHERE user_id=? AND read_at IS NULL) AS n""",(u["id"],u["id"],u["id"])).fetchone()
         c.close()
+        unread=row["m"]+row["p"]; unread_notifications=row["n"]
     return {"current_user":u,"unread_messages":unread,"unread_notifications":unread_notifications,"csrf_token":csrf_value()}
 
 def admin_email():
     return os.environ.get("ADMIN_EMAIL", "").strip().lower()
 
+# Every users column except photo_data. Photos can be 2 MB and are only needed by the photo route.
+USER_COLUMNS = ("id,name,email,password_hash,phone,qualification,specialization,state,city,pincode,registration_no,"
+                "verified_email,verified_physio,disabled,photo,photo_mime,bio,clinic,experience,education,website,created_at,"
+                "role,graduation_year,mpt_year,birth_year,feature_on_home")
+USER_COLUMNS_Q = ",".join("users." + col for col in USER_COLUMNS.split(","))
+
 def current_user():
     uid=session.get("user_id")
     if not uid: return None
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(uid,)).fetchone(); c.close()
-    if not u: return None
-    u = dict(u)
-    # The owner account named by ADMIN_EMAIL is always treated as super admin, so the staff
-    # pages work without anyone editing the role column by hand.
-    if admin_email() and (u.get("email") or "").lower() == admin_email():
-        u["role"] = "super_admin"
-    return u
+    # A page asks for the signed-in user several times; load it once per request.
+    cached = g.get("_current_user")
+    if cached is not None and cached[0] == uid:
+        return dict(cached[1]) if cached[1] else None
+    c=db(); u=c.execute(f"SELECT {USER_COLUMNS} FROM users WHERE id=?",(uid,)).fetchone(); c.close()
+    if u:
+        u = dict(u)
+        # The owner account named by ADMIN_EMAIL is always treated as super admin, so the staff
+        # pages work without anyone editing the role column by hand.
+        if admin_email() and (u.get("email") or "").lower() == admin_email():
+            u["role"] = "super_admin"
+    g._current_user = (uid, u or None)
+    return dict(u) if u else None
 
 def is_admin():
     u = current_user()
@@ -503,7 +618,7 @@ def verification_link(token):
 
 @app.route("/")
 def home():
-    c=db(); counts={k:c.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"] for k,t in [("physios","users"),("jobs","jobs"),("events","events"),("home_visits","home_visits")]}
+    c=db(); counts=dict(c.execute("SELECT (SELECT COUNT(*) FROM users) AS physios,(SELECT COUNT(*) FROM jobs) AS jobs,(SELECT COUNT(*) FROM events) AS events,(SELECT COUNT(*) FROM home_visits) AS home_visits").fetchone())
     # Top Physios: only physios who opted in (feature_on_home) and have a complete profile. Staff accounts are never listed.
     rows=c.execute("""SELECT users.id,users.name,users.qualification,users.specialization,users.experience,users.graduation_year,users.mpt_year,users.birth_year,
         users.city,users.state,users.verified_physio,users.photo,users.created_at FROM users
@@ -577,7 +692,7 @@ def verify_email(token):
 def login():
     if request.method=="POST":
         if not rate_limit("login:"+client_ip(),10,900): flash("Too many login attempts. Please wait 15 minutes and try again.","error"); return redirect(url_for("login"))
-        email=request.form.get("email","").strip().lower(); password=request.form.get("password",""); c=db(); u=c.execute("SELECT * FROM users WHERE email=?",(email,)).fetchone(); c.close()
+        email=request.form.get("email","").strip().lower(); password=request.form.get("password",""); c=db(); u=c.execute(f"SELECT {USER_COLUMNS} FROM users WHERE email=?",(email,)).fetchone(); c.close()
         if not u or not check_password_hash(u["password_hash"],password): flash("Invalid email or password.","error"); return redirect(url_for("login"))
         if not u["verified_email"]: flash("Please verify your email first. Didn't get the email? Use \"Resend verification email\" below.","error"); return redirect(url_for("login"))
         if u["disabled"]: flash("This account has been disabled. Please contact Indian Physios support.","error"); return redirect(url_for("login"))
@@ -728,14 +843,14 @@ def edit_profile():
         if not name or not valid_pincode(pincode): flash("Name and a valid 6-digit PIN code are required.","error"); return redirect(url_for("edit_profile"))
         raw_website=request.form.get("website","").strip(); website=safe_website(raw_website)
         if raw_website and not website: flash("Website must be a normal web address starting with http:// or https://.","error"); return redirect(url_for("edit_profile"))
-        photo=u["photo"]; photo_data=u["photo_data"]; photo_mime=u["photo_mime"]
+        photo=u["photo"]; photo_data=None; photo_mime=u["photo_mime"]
         data,mime,ext,photo_error=read_photo_upload(request.files.get("photo"))
         if photo_error: flash(photo_error,"error"); return redirect(url_for("edit_profile"))
         if data: photo=f"user_{u['id']}_{secrets.token_hex(8)}.{ext}"; photo_data=data; photo_mime=mime
         years,year_error=read_year_fields(request.form)
         if year_error: flash(year_error,"error"); return redirect(url_for("edit_profile"))
         feature_on_home=1 if request.form.get("feature_on_home") else 0
-        c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=?,photo_mime=?,graduation_year=?,mpt_year=?,birth_year=?,feature_on_home=? WHERE id=?",(clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,u["id"])); c.commit(); c.close(); flash("Profile updated successfully.","success"); return redirect(url_for("profile",user_id=u["id"]))
+        c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=COALESCE(?,photo_data),photo_mime=?,graduation_year=?,mpt_year=?,birth_year=?,feature_on_home=? WHERE id=?",(clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,u["id"])); c.commit(); c.close(); flash("Profile updated successfully.","success"); return redirect(url_for("profile",user_id=u["id"]))
     return render_template("edit_profile.html",user=u,feature_missing=[] if is_legacy_profile(u) else featured_missing(u))
 
 @app.route("/media/profile/<int:user_id>")
@@ -887,7 +1002,7 @@ def profile(user_id):
     login_redirect = require_login()
     if login_redirect:
         return login_redirect
-    c=db(); u=c.execute("SELECT * FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
+    c=db(); u=c.execute(f"SELECT {USER_COLUMNS} FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
     if not u: abort(404)
     viewer=current_user()
     if moderation_status("profile", user_id) == "hidden" and (not viewer or viewer["role"] not in STAFF_ROLES) and (not viewer or viewer["id"] != user_id): abort(404)
@@ -900,8 +1015,8 @@ def directory():
         return login_redirect
     q=request.args.get("q","").strip(); state=request.args.get("state","").strip(); city=request.args.get("city","").strip(); pincode=request.args.get("pincode","").strip(); specialization=request.args.get("specialization","").strip(); c=db()
     if q or state or city or pincode or specialization:
-        like=f"%{q}%"; sl=f"%{specialization}%"; pl=f"%{pincode}%"; cl=f"%{city.lower()}%"; users=c.execute("SELECT users.* FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE COALESCE(cm.status,'visible')='visible' AND users.disabled=0 AND users.verified_email=1 AND (users.name LIKE ? OR users.specialization LIKE ? OR users.qualification LIKE ? OR users.city LIKE ?) AND (?='' OR LOWER(TRIM(users.state))=?) AND (?='' OR LOWER(users.city) LIKE ?) AND (?='' OR users.pincode LIKE ?) AND (?='' OR users.specialization LIKE ?) ORDER BY users.name",(like,like,like,like,state,state.lower(),city,cl,pincode,pl,specialization,sl)).fetchall()
-    else: users=c.execute("SELECT users.* FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE users.verified_email=1 AND users.disabled=0 AND COALESCE(cm.status,'visible')='visible' ORDER BY users.name").fetchall()
+        like=f"%{q}%"; sl=f"%{specialization}%"; pl=f"%{pincode}%"; cl=f"%{city.lower()}%"; users=c.execute(f"SELECT {USER_COLUMNS_Q} FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE COALESCE(cm.status,'visible')='visible' AND users.disabled=0 AND users.verified_email=1 AND (users.name LIKE ? OR users.specialization LIKE ? OR users.qualification LIKE ? OR users.city LIKE ?) AND (?='' OR LOWER(TRIM(users.state))=?) AND (?='' OR LOWER(users.city) LIKE ?) AND (?='' OR users.pincode LIKE ?) AND (?='' OR users.specialization LIKE ?) ORDER BY users.name",(like,like,like,like,state,state.lower(),city,cl,pincode,pl,specialization,sl)).fetchall()
+    else: users=c.execute(f"SELECT {USER_COLUMNS_Q} FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE users.verified_email=1 AND users.disabled=0 AND COALESCE(cm.status,'visible')='visible' ORDER BY users.name").fetchall()
     c.close(); return render_template("directory.html",users=users,q=q,state=state,city=city,pincode=pincode,specialization=specialization,states=INDIAN_STATES)
 
 # Keep the existing connection, messaging, community, jobs, home visits, notifications, events and admin routes.
@@ -1188,7 +1303,7 @@ def message_user(user_id):
         return login_redirect
     u=current_user()
     if user_id==u["id"] or not are_connected(u["id"],user_id): flash("You can message a physiotherapist after you are connected.","error"); return redirect(url_for("profile",user_id=user_id))
-    c=db(); target=c.execute("SELECT * FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
+    c=db(); target=c.execute(f"SELECT {USER_COLUMNS} FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
     if not target:abort(404)
     if request.method=="POST":
         if not rate_limit(f"message:{u['id']}",60,3600): flash("Message limit reached. Please try again later.","error")
@@ -1305,11 +1420,11 @@ def admin():
     if q:
         like=f"%{q}%"
         users=c.execute(
-            "SELECT * FROM users WHERE name LIKE ? OR email LIKE ? ORDER BY id DESC",
+            f"SELECT {USER_COLUMNS} FROM users WHERE name LIKE ? OR email LIKE ? ORDER BY id DESC",
             (like,like)
         ).fetchall()
     else:
-        users=c.execute("SELECT * FROM users ORDER BY id DESC").fetchall()
+        users=c.execute(f"SELECT {USER_COLUMNS} FROM users ORDER BY id DESC").fetchall()
     c.close()
     return render_template("admin.html",users=users,search_query=q)
 

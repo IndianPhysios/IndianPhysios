@@ -2290,7 +2290,7 @@
 body {
     background-image:
         linear-gradient(rgba(248, 250, 253, 0.48), rgba(248, 250, 253, 0.58)),
-        url("/static/images/physio-bg.png");
+        url("/static/images/physio-bg.webp");
     background-size: cover;
     background-position: center top;
     background-attachment: fixed;
@@ -2316,7 +2316,7 @@ body {
                 rgba(248, 250, 253, 0.72) 42%,
                 rgba(248, 250, 253, 0.28) 100%
             ),
-            url("/static/images/physio-bg.png");
+            url("/static/images/physio-bg.webp");
         background-size: cover;
         background-position: 68% center;
         background-repeat: no-repeat;
@@ -2361,7 +2361,7 @@ body {
                 rgba(248,250,253,0.25) 72%,
                 rgba(248,250,253,0.08) 100%
             ),
-            url("/static/images/physio-bg.png");
+            url("/static/images/physio-bg.webp");
         background-size: cover;
         background-position: 72% center;
         background-repeat: no-repeat;
@@ -2391,7 +2391,7 @@ body {
                 rgba(248, 250, 253, 0.78) 70%,
                 rgba(248, 250, 253, 0.88) 100%
             ),
-            url("/static/images/physio-bg-desktop.png");
+            url("/static/images/physio-bg-desktop.webp");
         background-size: cover;
         background-position: center center;
         background-repeat: no-repeat;
@@ -2430,7 +2430,7 @@ body {
                 rgba(255,255,255,0.04),
                 rgba(255,255,255,0.10)
             ),
-            url("/static/images/physio-bg-desktop.png");
+            url("/static/images/physio-bg-desktop.webp");
         background-size: cover;
         background-position: center center;
         background-repeat: no-repeat;
@@ -2464,7 +2464,7 @@ body {
             rgba(255,255,255,0.96) 58%,
             rgba(255,255,255,0.72) 100%
         ),
-        url("/static/images/physio-bg-desktop.png");
+        url("/static/images/physio-bg-desktop.webp");
     background-size: cover;
     background-position: right center;
     background-repeat: no-repeat;
@@ -2483,7 +2483,7 @@ body {
                 rgba(238,246,255,0.97) 0%,
                 rgba(255,255,255,0.92) 100%
             ),
-            url("/static/images/physio-bg.png");
+            url("/static/images/physio-bg.webp");
         background-size: cover;
         background-position: center center;
         background-repeat: no-repeat;
@@ -2506,7 +2506,7 @@ body {
                 rgba(248,250,253,0.72) 45%,
                 rgba(248,250,253,0.90) 100%
             ),
-            url("/static/images/physio-bg-desktop.png") !important;
+            url("/static/images/physio-bg-desktop.webp") !important;
         background-size: cover !important;
         background-position: center center !important;
         background-repeat: no-repeat !important;
@@ -2599,7 +2599,7 @@ body {
                 rgba(248,250,253,0.72) 45%,
                 rgba(248,250,253,0.90) 100%
             ),
-            url("/static/images/physio-bg-desktop.png") !important;
+            url("/static/images/physio-bg-desktop.webp") !important;
 
         background-size: cover !important;
         background-position: center center !important;

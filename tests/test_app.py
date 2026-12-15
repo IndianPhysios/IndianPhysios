@@ -545,3 +545,36 @@ def test_directory_city_and_state_filters(appmod, client):
 def test_logged_out_header_unchanged(client):
     html = client.get("/").get_data(as_text=True)
     assert "Join as a Physio" in html and 'class="ux-nav"' not in html and "ux-tabbar" not in html
+
+# --- Speed ----------------------------------------------------------------
+
+def test_static_urls_are_versioned_and_cached_long(appmod, client):
+    html = client.get("/about").get_data(as_text=True)
+    assert "/static/style.css?v=" in html
+    href = html.split('href="/static/style.css?v=')[1].split('"')[0]
+    r = client.get(f"/static/style.css?v={href}")
+    assert r.status_code == 200
+    assert "max-age=31536000" in r.headers["Cache-Control"]
+    # Images named inside style.css have no version and are cached for a day.
+    r = client.get("/static/images/physio-bg.webp")
+    assert r.status_code == 200 and "max-age=86400" in r.headers["Cache-Control"]
+
+
+def test_signed_in_pages_do_not_load_photo_bytes(appmod, client):
+    uid = add_user(appmod, "a@example.com")
+    login_as(client, uid)
+    with appmod.app.test_request_context():
+        from flask import session
+        session["user_id"] = uid
+        u = appmod.current_user()
+        assert "photo_data" not in u and u["photo"]
+
+
+def test_edit_profile_without_new_photo_keeps_photo(appmod, client):
+    uid = add_user(appmod, "a@example.com")
+    tok = login_as(client, uid)
+    r = client.post("/profile/edit", data={"csrf_token": tok, "name": "Renamed", "pincode": "380001"})
+    assert r.status_code == 302
+    c = appmod.db(); row = c.execute("SELECT name,photo_data FROM users WHERE id=?", (uid,)).fetchone(); c.close()
+    assert row["name"] == "Renamed" and bytes(row["photo_data"]) == b"\xff\xd8\xff-jpeg"
+    assert client.get(f"/media/profile/{uid}").status_code == 200
