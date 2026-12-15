@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 
 {% block title %}Dashboard · Indian Physios{% endblock %}
 
@@ -18,6 +19,8 @@
             ✎ Edit Profile
         </a>
     </section>
+
+    {{ ui.push_card(push_public_key, csrf_token) }}
 
     <!-- QUICK ACTIONS -->
     <section class="dash-section">

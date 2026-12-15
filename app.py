@@ -1,4 +1,4 @@
-import os, re, random, secrets, sqlite3, smtplib, json, time, urllib.request, urllib.error
+import os, re, random, secrets, sqlite3, smtplib, json, time, threading, urllib.request, urllib.error
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -6,7 +6,7 @@ from email.message import EmailMessage
 from datetime import datetime, timedelta
 from functools import wraps
 
-from flask import Flask, render_template, request, redirect, url_for, session, flash, abort, send_file, g
+from flask import Flask, render_template, request, redirect, url_for, session, flash, abort, send_file, g, jsonify
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 from urllib.parse import urlparse
@@ -227,6 +227,9 @@ def init_db():
             id BIGSERIAL PRIMARY KEY, content_type TEXT NOT NULL, content_id BIGINT NOT NULL,
             status TEXT NOT NULL DEFAULT 'visible', reason TEXT, action_by BIGINT,
             updated_at TEXT NOT NULL, UNIQUE(content_type, content_id))""")
+        c.execute("""CREATE TABLE IF NOT EXISTS push_subscriptions (
+            id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, endpoint TEXT UNIQUE NOT NULL,
+            p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at TEXT NOT NULL)""")
         c.execute("""CREATE TABLE IF NOT EXISTS moderation_actions (
             id BIGSERIAL PRIMARY KEY, report_id BIGINT, actor_id BIGINT NOT NULL,
             content_type TEXT NOT NULL, content_id BIGINT NOT NULL,
@@ -245,6 +248,9 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT, content_type TEXT NOT NULL, content_id INTEGER NOT NULL,
             status TEXT NOT NULL DEFAULT 'visible', reason TEXT, action_by INTEGER,
             updated_at TEXT NOT NULL, UNIQUE(content_type, content_id))""")
+        c.execute("""CREATE TABLE IF NOT EXISTS push_subscriptions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, endpoint TEXT UNIQUE NOT NULL,
+            p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at TEXT NOT NULL)""")
         c.execute("""CREATE TABLE IF NOT EXISTS moderation_actions (
             id INTEGER PRIMARY KEY AUTOINCREMENT, report_id INTEGER, actor_id INTEGER NOT NULL,
             content_type TEXT NOT NULL, content_id INTEGER NOT NULL,
@@ -506,7 +512,8 @@ def inject():
             (SELECT COUNT(*) FROM notifications WHERE user_id=? AND read_at IS NULL) AS n""",(u["id"],u["id"],u["id"])).fetchone()
         c.close()
         unread=row["m"]+row["p"]; unread_notifications=row["n"]
-    return {"current_user":u,"unread_messages":unread,"unread_notifications":unread_notifications,"csrf_token":csrf_value()}
+    return {"current_user":u,"unread_messages":unread,"unread_notifications":unread_notifications,"csrf_token":csrf_value(),
+            "push_public_key":vapid_public_key() if push_enabled() else ""}
 
 def admin_email():
     return os.environ.get("ADMIN_EMAIL", "").strip().lower()
@@ -1145,6 +1152,146 @@ def notify_physio_of_inquiry(recipient):
     except Exception as e:
         app.logger.exception(e)
 
+# ---------------------------------------------------------------------------
+# Phone notifications (web push). A physio turns them on per device from the Messages page.
+# Needs VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY in the environment; without them the feature
+# stays hidden and nothing is sent. Notifications never contain the message text.
+try:
+    from pywebpush import webpush, WebPushException
+except ImportError:
+    webpush = None
+    WebPushException = Exception
+
+MAX_PUSH_DEVICES = 10
+
+def vapid_public_key():
+    return os.environ.get("VAPID_PUBLIC_KEY", "").strip()
+
+def push_enabled():
+    return bool(webpush and vapid_public_key() and os.environ.get("VAPID_PRIVATE_KEY", "").strip())
+
+def vapid_subject():
+    subject = os.environ.get("VAPID_SUBJECT", "").strip()
+    return subject or (APP_BASE_URL or "https://indianphysios.onrender.com")
+
+def run_in_background(fn, *args):
+    # Push services can take a second or two to answer; don't make the sender wait.
+    threading.Thread(target=fn, args=args, daemon=True).start()
+
+def _send_push_now(user_id, payload):
+    c = db()
+    try:
+        subs = c.execute("""SELECT ps.id, ps.endpoint, ps.p256dh, ps.auth FROM push_subscriptions ps
+            JOIN users ON users.id=ps.user_id WHERE ps.user_id=? AND COALESCE(users.disabled,0)=0""", (user_id,)).fetchall()
+        for sub in subs:
+            try:
+                webpush(
+                    subscription_info={"endpoint": sub["endpoint"], "keys": {"p256dh": sub["p256dh"], "auth": sub["auth"]}},
+                    data=json.dumps(payload),
+                    vapid_private_key=os.environ.get("VAPID_PRIVATE_KEY", "").strip(),
+                    vapid_claims={"sub": vapid_subject()},
+                    ttl=86400,
+                    headers={"Urgency": "high"},
+                    timeout=10,
+                )
+            except WebPushException as e:
+                status = getattr(getattr(e, "response", None), "status_code", None)
+                if status in (404, 410):
+                    # The phone unsubscribed or the browser was reset: forget this device.
+                    c.execute("DELETE FROM push_subscriptions WHERE id=?", (sub["id"],)); c.commit()
+                else:
+                    app.logger.warning("Push to user %s failed: %s", user_id, status or e)
+            except Exception as e:
+                app.logger.warning("Push to user %s failed: %s", user_id, e)
+    finally:
+        c.close()
+
+def send_push(user_id, title, body, url, tag):
+    if not push_enabled():
+        return
+    payload = {"title": title, "body": body, "url": url, "tag": tag}
+    run_in_background(_send_push_now, user_id, payload)
+
+@app.route("/sw.js")
+def service_worker():
+    # Served from the site root so it can show notifications for every page.
+    response = send_file(os.path.join(app.static_folder, "sw.js"), mimetype="application/javascript", max_age=0)
+    response.headers["Cache-Control"] = "no-cache"
+    return response
+
+@app.route("/manifest.webmanifest")
+def web_manifest():
+    # Lets phones "Add to Home Screen". iPhones only allow notifications for sites added this way.
+    manifest = {
+        "name": "Indian Physios",
+        "short_name": "Indian Physios",
+        "start_url": url_for("dashboard"),
+        "scope": "/",
+        "display": "standalone",
+        "background_color": "#ffffff",
+        "theme_color": "#0b6e4f",
+        "icons": [
+            {"src": url_for("static", filename="images/icon-192.png"), "sizes": "192x192", "type": "image/png"},
+            {"src": url_for("static", filename="images/icon-512.png"), "sizes": "512x512", "type": "image/png"},
+        ],
+    }
+    response = app.response_class(json.dumps(manifest), mimetype="application/manifest+json")
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    return response
+
+def _push_user_or_error():
+    u = current_user()
+    if not u or u["disabled"]:
+        return None, (jsonify(error="Please log in again."), 401)
+    if not push_enabled():
+        return None, (jsonify(error="Phone notifications are not available yet."), 503)
+    return u, None
+
+@app.route("/push/subscribe", methods=["POST"])
+def push_subscribe():
+    u, error = _push_user_or_error()
+    if error: return error
+    data = request.get_json(silent=True) or {}
+    endpoint = str(data.get("endpoint") or "")
+    keys = data.get("keys") or {}
+    p256dh, auth = str(keys.get("p256dh") or ""), str(keys.get("auth") or "")
+    if (not endpoint.startswith("https://") or len(endpoint) > 1000 or not p256dh or not auth
+            or len(p256dh) > 200 or len(auth) > 100):
+        return jsonify(error="This browser sent an invalid subscription."), 400
+    if not rate_limit(f"push_subscribe:{u['id']}", 20, 3600):
+        return jsonify(error="Too many attempts. Please try again later."), 429
+    c = db()
+    # One device belongs to whoever turned notifications on there most recently.
+    c.execute("DELETE FROM push_subscriptions WHERE endpoint=?", (endpoint,))
+    c.execute("INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,created_at) VALUES(?,?,?,?,?)",
+              (u["id"], endpoint, p256dh, auth, now()))
+    old = c.execute("SELECT id FROM push_subscriptions WHERE user_id=? ORDER BY id DESC", (u["id"],)).fetchall()[MAX_PUSH_DEVICES:]
+    for row in old:
+        c.execute("DELETE FROM push_subscriptions WHERE id=?", (row["id"],))
+    c.commit(); c.close()
+    return jsonify(ok=True)
+
+@app.route("/push/unsubscribe", methods=["POST"])
+def push_unsubscribe():
+    u = current_user()
+    if not u:
+        return jsonify(error="Please log in again."), 401
+    endpoint = str((request.get_json(silent=True) or {}).get("endpoint") or "")
+    c = db()
+    c.execute("DELETE FROM push_subscriptions WHERE endpoint=? AND user_id=?", (endpoint, u["id"]))
+    c.commit(); c.close()
+    return jsonify(ok=True)
+
+@app.route("/push/test", methods=["POST"])
+def push_test():
+    u, error = _push_user_or_error()
+    if error: return error
+    if not rate_limit(f"push_test:{u['id']}", 5, 3600):
+        return jsonify(error="Too many test notifications. Please try again later."), 429
+    send_push(u["id"], "Notifications are on", "You'll get an alert here when someone messages you on Indian Physios.",
+              url_for("messages"), "test")
+    return jsonify(ok=True)
+
 @app.route("/patient-message/<int:user_id>", methods=["GET", "POST"])
 def patient_message(user_id):
     c = db()
@@ -1202,7 +1349,7 @@ def patient_message(user_id):
             c.close()
             flash("Your message has been sent to the physiotherapist.", "success")
             return redirect(url_for("public_physio", user_id=physio["id"]))
-        c.execute("""
+        cur = c.execute("""
             INSERT INTO patient_inquiries
             (physio_id, patient_name, patient_email, body, created_at)
             VALUES (?, ?, ?, ?, ?)
@@ -1213,11 +1360,15 @@ def patient_message(user_id):
             body,
             now()
         ))
+        inquiry_id = cur.lastrowid
         c.commit()
         recipient = c.execute("SELECT email, name FROM users WHERE id=?", (physio["id"],)).fetchone()
         c.close()
 
         notify_physio_of_inquiry(recipient)
+        # The patient's name and message stay off the lock screen.
+        send_push(physio["id"], "New patient message", "A patient messaged you through your Indian Physios profile. Tap to read.",
+                  url_for("patient_inquiry", inquiry_id=inquiry_id), f"patient-{inquiry_id}")
 
         flash(
             "Your message has been sent to the physiotherapist.",
@@ -1310,7 +1461,11 @@ def message_user(user_id):
         else:
             body=request.form.get("body","").strip()
             if not body or len(body)>5000:flash("Message must be between 1 and 5,000 characters.","error")
-            else:c=db();c.execute("INSERT INTO messages(sender_id,receiver_id,body,created_at) VALUES(?,?,?,?)",(u["id"],user_id,body,now()));c.commit();c.close();return redirect(url_for("message_user",user_id=user_id))
+            else:
+                c=db();c.execute("INSERT INTO messages(sender_id,receiver_id,body,created_at) VALUES(?,?,?,?)",(u["id"],user_id,body,now()));c.commit();c.close()
+                send_push(user_id, f"New message from {u['name']}", "Tap to read and reply on Indian Physios.",
+                          url_for("message_user", user_id=u["id"]), f"chat-{u['id']}")
+                return redirect(url_for("message_user",user_id=user_id))
     c=db();thread=c.execute("SELECT messages.*,users.name AS sender_name FROM messages JOIN users ON users.id=messages.sender_id WHERE ((sender_id=? AND receiver_id=?) OR (sender_id=? AND receiver_id=?)) AND COALESCE((SELECT status FROM content_moderation cm WHERE cm.content_type='message' AND cm.content_id=messages.id),'visible')='visible' ORDER BY messages.id",(u["id"],user_id,user_id,u["id"])).fetchall();c.execute("UPDATE messages SET read_at=? WHERE sender_id=? AND receiver_id=? AND read_at IS NULL",(now(),user_id,u["id"]));c.commit();c.close();return render_template("message_thread.html",target=target,thread=thread)
 
 @app.route("/patient-inquiry/<int:inquiry_id>")
@@ -1499,6 +1654,7 @@ def admin_delete(user_id):
     c.execute("DELETE FROM patient_inquiries WHERE physio_id=?",(user_id,))
     c.execute("DELETE FROM notifications WHERE user_id=?",(user_id,))
     c.execute("DELETE FROM messages WHERE sender_id=? OR receiver_id=?",(user_id,user_id))
+    c.execute("DELETE FROM push_subscriptions WHERE user_id=?",(user_id,))
     c.execute("DELETE FROM connections WHERE requester_id=? OR receiver_id=?",(user_id,user_id))
     c.execute("DELETE FROM posts WHERE user_id=?",(user_id,))
     c.execute("DELETE FROM jobs WHERE user_id=?",(user_id,))
