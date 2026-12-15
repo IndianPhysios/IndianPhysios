@@ -726,3 +726,82 @@ def test_find_physio_results_come_before_search_form(client, appmod):
     assert "find-hero.jpg" not in html
     plain = client.get("/find-physio").get_data(as_text=True)
     assert "find-hero.jpg" in plain and "<h2>Physiotherapists</h2>" not in plain
+
+
+# --- WhatsApp share and invite --------------------------------------------
+
+from urllib.parse import unquote
+
+
+def test_public_profile_has_whatsapp_share_and_link_preview(appmod, client):
+    uid = add_user(appmod, "wa@example.com", name="Asha Shah", city="Ahmedabad")
+    html = client.get(f"/public-physio/{uid}").get_data(as_text=True)
+    assert "https://wa.me/?text=" in html
+    text = unquote(html.split("https://wa.me/?text=")[1].split('"')[0])
+    assert "Asha Shah" in text and "Ahmedabad" in text and f"/public-physio/{uid}" in text
+    assert 'property="og:title" content="Asha Shah, physiotherapist in Ahmedabad"' in html
+    assert f"/media/profile/{uid}" in html.split('property="og:image"')[1].split(">")[0]
+
+
+def test_own_public_profile_share_uses_first_person(appmod, client):
+    uid = add_user(appmod, "me@example.com")
+    login_as(client, uid)
+    html = client.get(f"/public-physio/{uid}").get_data(as_text=True)
+    assert "Share my profile on WhatsApp" in html
+    assert "Check out my physiotherapy profile" in unquote(html)
+
+
+def test_dashboard_shows_share_and_invite(appmod, client):
+    uid = add_user(appmod, "dash@example.com")
+    login_as(client, uid)
+    html = unquote(client.get("/dashboard").get_data(as_text=True))
+    assert "Share my profile on WhatsApp" in html
+    assert "Invite on WhatsApp" in html
+    assert f"/register?ref={uid}" in html
+    assert f"/public-physio/{uid}" in html
+    assert 'data-copy="http' in html
+
+
+def test_dashboard_hides_profile_share_when_profile_not_public(appmod, client):
+    uid = add_user(appmod, "staff@example.com", role="moderator")
+    login_as(client, uid)
+    html = client.get("/dashboard").get_data(as_text=True)
+    assert "Share my profile on WhatsApp" not in html
+    assert "Invite on WhatsApp" in html
+
+
+def test_share_links_use_app_base_url(appmod, client, monkeypatch):
+    monkeypatch.setattr(appmod, "APP_BASE_URL", "https://indianphysios.example")
+    uid = add_user(appmod, "base@example.com")
+    login_as(client, uid)
+    html = unquote(client.get("/dashboard").get_data(as_text=True))
+    assert f"https://indianphysios.example/register?ref={uid}" in html
+
+
+def test_register_shows_inviter_only_for_public_profiles(appmod, client):
+    uid = add_user(appmod, "inv@example.com", name="Ravi Patel")
+    hidden = add_user(appmod, "gone@example.com", name="Hidden Person", disabled=1)
+    assert "Ravi Patel</strong> invited you" in client.get(f"/register?ref={uid}").get_data(as_text=True)
+    assert "invited you" not in client.get(f"/register?ref={hidden}").get_data(as_text=True)
+    assert "invited you" not in client.get("/register?ref=abc").get_data(as_text=True)
+
+
+def test_account_menu_has_invite(appmod, client):
+    uid = add_user(appmod, "menu@example.com")
+    login_as(client, uid)
+    html = client.get("/connections").get_data(as_text=True)
+    assert "Invite a colleague" in html
+
+
+def test_stylesheet_braces_are_balanced():
+    # A missing "}" once left the whole UI refresh inside a phone-only @media block,
+    # so signed-in pages lost their styles on computers.
+    import re
+    css = open(os.path.join(ROOT, "static", "style.css"), encoding="utf-8").read()
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    depth = 0
+    for ch in css:
+        depth += ch == "{"
+        depth -= ch == "}"
+        assert depth >= 0
+    assert depth == 0

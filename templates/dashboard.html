@@ -22,6 +22,31 @@
 
     {{ ui.push_card(push_public_key, csrf_token) }}
 
+    <!-- SHARE & INVITE -->
+    <section class="ux-share-grid">
+        {% if profile_is_public %}
+        <div class="ux-card ux-share-card">
+            <span class="dash-card-label">SHARE YOUR PROFILE</span>
+            <h2>Let patients find you</h2>
+            <p>Send your public profile to patients, family and WhatsApp groups. Anyone can open it, no login needed.</p>
+            <div class="ux-share-actions">
+                {{ ui.whatsapp_button(profile_share_text(user, own=True), "Share my profile on WhatsApp") }}
+                <a class="btn ghost small" href="{{ url_for('public_physio', user_id=user.id) }}" target="_blank" rel="noopener">See what patients see</a>
+            </div>
+            {{ ui.copy_link(site_url('public_physio', user_id=user.id), "share-profile-link", "Your public profile link") }}
+        </div>
+        {% endif %}
+        <div class="ux-card ux-share-card">
+            <span class="dash-card-label">INVITE A COLLEAGUE</span>
+            <h2>Grow the community</h2>
+            <p>Know a physiotherapist who should be here? Invite them in one tap. Joining is free.</p>
+            <div class="ux-share-actions">
+                {{ ui.whatsapp_button(invite_text(user), "Invite on WhatsApp") }}
+            </div>
+            {{ ui.copy_link(invite_link(user), "invite-link", "Your invite link") }}
+        </div>
+    </section>
+
     <!-- QUICK ACTIONS -->
     <section class="dash-section">
         <div class="dash-section-title">

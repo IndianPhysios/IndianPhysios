@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 
 {% block title %}{{user.name}} · Indian Physios{% endblock %}
 
@@ -66,6 +67,9 @@
                    href="{{url_for('edit_profile')}}">
                     ✎ Edit Profile
                 </a>
+                {% if profile_is_public %}
+                    {{ ui.whatsapp_button(profile_share_text(user, own=True), "Share my profile") }}
+                {% endif %}
 
             {% elif current_user %}
 
