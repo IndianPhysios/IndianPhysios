@@ -304,3 +304,24 @@ def test_header_flag_and_footer_founder_contact(client):
     r = client.get("/static/images/flag-india.svg")
     assert r.status_code == 200
     r.close()
+
+
+def test_homepage_idea_a_search_and_featured_physios(client, appmod):
+    add_user(appmod, "physio1@example.com", name="Asha Physio", city="Surat")
+    add_user(appmod, "owner@example.com", name="Owner Account")
+    html = client.get("/").get_data(as_text=True)
+    assert "Find a trusted physiotherapist near you" in html
+    assert 'name="location"' in html
+    assert "Asha Physio" in html
+    assert "Owner Account" not in html
+    assert "Join as a Physio" in html
+
+
+def test_find_physio_location_box_accepts_city_or_pincode(client, appmod):
+    add_user(appmod, "p1@example.com", name="Surat Physio", city="Surat")
+    by_city = client.get("/find-physio?location=Surat").get_data(as_text=True)
+    assert "Surat Physio" in by_city
+    by_pin = client.get("/find-physio?location=388001").get_data(as_text=True)
+    assert "Surat Physio" in by_pin
+    none = client.get("/find-physio?location=Mumbai").get_data(as_text=True)
+    assert "Surat Physio" not in none
