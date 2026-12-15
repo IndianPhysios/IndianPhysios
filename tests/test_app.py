@@ -793,15 +793,47 @@ def test_account_menu_has_invite(appmod, client):
     assert "Invite a colleague" in html
 
 
-def test_stylesheet_braces_are_balanced():
-    # A missing "}" once left the whole UI refresh inside a phone-only @media block,
-    # so signed-in pages lost their styles on computers.
+
+# --- Dashboard profile completion -----------------------------------------
+
+def test_profile_completion_counts_missing_items(appmod):
+    uid = add_user(appmod, "half@example.com", photo=True, specialization="Sports", qualification="BPT", city="Ahmedabad")
+    c = appmod.db(); u = c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone(); c.close()
+    result = appmod.profile_completion(u)
+    missing = [m["field"] for m in result["missing"]]
+    assert missing == ["experience", "graduation_year", "birth_year", "clinic", "bio"]
+    assert result["done"] == 4 and result["total"] == 9 and result["percent"] == 44
+
+
+def test_dashboard_shows_progress_bar_and_links_missing_fields(appmod, client):
+    uid = add_user(appmod, "new@example.com", photo=False, city="")
+    login_as(client, uid)
+    html = client.get("/dashboard").get_data(as_text=True)
+    assert "Profile 0% complete" in html
+    assert 'aria-valuenow="0"' in html
+    assert "/profile/edit#field-photo" in html and "/profile/edit#field-birth_year" in html
+    edit = client.get("/profile/edit").get_data(as_text=True)
+    for field in ("photo", "birth_year", "bio", "graduation_year"):
+        assert f'id="field-{field}"' in edit
+
+
+def test_dashboard_complete_profile(appmod, client):
+    uid = add_user(appmod, "full@example.com", photo=True, qualification="MPT", specialization="Neuro",
+                   experience="6 years", graduation_year=2016, birth_year=1994, city="Ahmedabad")
+    c = appmod.db(); c.execute("UPDATE users SET clinic=?, bio=? WHERE id=?", ("Sanjivani Physio", "Neuro rehab.", uid)); c.commit(); c.close()
+    login_as(client, uid)
+    html = client.get("/dashboard").get_data(as_text=True)
+    assert "100% complete" in html
+    assert "#field-" not in html
+
+
+def test_stylesheet_braces_balanced():
+    """An unclosed @media block once hid every later rule on desktop."""
     import re
-    css = open(os.path.join(ROOT, "static", "style.css"), encoding="utf-8").read()
+    css = open(os.path.join(ROOT, "static", "style.css")).read()
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
     depth = 0
     for ch in css:
-        depth += ch == "{"
-        depth -= ch == "}"
+        depth += (ch == "{") - (ch == "}")
         assert depth >= 0
     assert depth == 0
