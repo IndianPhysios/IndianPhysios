@@ -12,6 +12,8 @@
     <a class="btn ghost" href="{{ url_for('connections') }}">New message</a>
 </header>
 
+{{ ui.push_card(push_public_key, csrf_token) }}
+
 {% if patient_inquiries %}
 <section class="ux-card ux-list-card">
     <h2 class="ux-list-title">From patients</h2>

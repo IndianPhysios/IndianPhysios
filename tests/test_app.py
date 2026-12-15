@@ -578,3 +578,136 @@ def test_edit_profile_without_new_photo_keeps_photo(appmod, client):
     c = appmod.db(); row = c.execute("SELECT name,photo_data FROM users WHERE id=?", (uid,)).fetchone(); c.close()
     assert row["name"] == "Renamed" and bytes(row["photo_data"]) == b"\xff\xd8\xff-jpeg"
     assert client.get(f"/media/profile/{uid}").status_code == 200
+
+
+# --- Phone notifications (web push) -------------------------------------------
+
+SUB = {"endpoint": "https://fcm.googleapis.com/fcm/send/abc123", "keys": {"p256dh": "BPkey", "auth": "authkey"}}
+
+
+@pytest.fixture()
+def push(appmod, monkeypatch):
+    monkeypatch.setenv("VAPID_PUBLIC_KEY", "BPublicKeyForTests")
+    monkeypatch.setenv("VAPID_PRIVATE_KEY", "private-key-for-tests")
+    calls = []
+
+    def fake_webpush(subscription_info, data, **kwargs):
+        calls.append({"endpoint": subscription_info["endpoint"], "payload": __import__("json").loads(data), **kwargs})
+
+    monkeypatch.setattr(appmod, "webpush", fake_webpush)
+    monkeypatch.setattr(appmod, "run_in_background", lambda fn, *args: fn(*args))
+    return calls
+
+
+def _subscribe(client, uid, sub=SUB):
+    token = login_as(client, uid)
+    return client.post("/push/subscribe", json=sub, headers={"X-CSRF-Token": token})
+
+
+def _subs(mod):
+    c = mod.db()
+    rows = [dict(r) for r in c.execute("SELECT user_id, endpoint FROM push_subscriptions").fetchall()]
+    c.close()
+    return rows
+
+
+def test_push_card_hidden_without_keys(appmod, client, monkeypatch):
+    monkeypatch.delenv("VAPID_PUBLIC_KEY", raising=False)
+    uid = add_user(appmod, "a@example.com")
+    login_as(client, uid)
+    assert "data-push-card" not in client.get("/messages").get_data(as_text=True)
+    assert client.post("/push/subscribe", json=SUB, headers={"X-CSRF-Token": "t"}).status_code == 503
+
+
+def test_push_card_shown_with_keys(appmod, client, push):
+    uid = add_user(appmod, "a@example.com")
+    login_as(client, uid)
+    for path in ("/messages", "/dashboard"):
+        html = client.get(path).get_data(as_text=True)
+        assert "data-push-card" in html and 'data-key="BPublicKeyForTests"' in html and 'data-csrf="t"' in html
+        assert "Add to Home Screen" in html
+
+
+def test_service_worker_and_manifest(appmod, client):
+    r = client.get("/sw.js")
+    assert r.status_code == 200 and r.mimetype == "application/javascript"
+    assert "showNotification" in r.get_data(as_text=True)
+    m = client.get("/manifest.webmanifest")
+    assert m.status_code == 200 and m.get_json()["display"] == "standalone"
+
+
+def test_subscribe_needs_login_and_csrf(appmod, client, push):
+    assert client.post("/push/subscribe", json=SUB).status_code == 400  # no CSRF token
+    client.get("/login")
+    with client.session_transaction() as s:
+        s["csrf"] = "t"
+    assert client.post("/push/subscribe", json=SUB, headers={"X-CSRF-Token": "t"}).status_code == 401
+
+
+def test_subscribe_validates_and_moves_device_between_accounts(appmod, client, push):
+    a = add_user(appmod, "a@example.com")
+    b = add_user(appmod, "b@example.com")
+    assert _subscribe(client, a, {"endpoint": "http://evil.example/x", "keys": {"p256dh": "x", "auth": "y"}}).status_code == 400
+    assert _subscribe(client, a).status_code == 200
+    assert _subscribe(client, a).status_code == 200  # same device twice: one row
+    assert _subs(appmod) == [{"user_id": a, "endpoint": SUB["endpoint"]}]
+    assert _subscribe(client, b).status_code == 200  # someone else signs in on that phone
+    assert _subs(appmod) == [{"user_id": b, "endpoint": SUB["endpoint"]}]
+    token = login_as(client, b)
+    assert client.post("/push/unsubscribe", json={"endpoint": SUB["endpoint"]}, headers={"X-CSRF-Token": token}).status_code == 200
+    assert _subs(appmod) == []
+
+
+def test_physio_message_sends_push_without_message_text(appmod, client, push):
+    a = add_user(appmod, "a@example.com", name="Dr. Asha Rao")
+    b = add_user(appmod, "b@example.com", name="Dr. Bina Shah")
+    c = appmod.db()
+    c.execute("INSERT INTO connections(requester_id,receiver_id,status,created_at) VALUES(?,?,'accepted',?)", (a, b, NEW))
+    c.commit(); c.close()
+    _subscribe(client, b)
+    token = login_as(client, a)
+    client.post(f"/messages/{b}", data={"csrf_token": token, "body": "Private case details"})
+    assert len(push) == 1
+    payload = push[0]["payload"]
+    assert payload["title"] == "New message from Dr. Asha Rao"
+    assert payload["url"] == f"/messages/{a}"
+    assert "Private case details" not in str(payload)
+    assert push[0]["vapid_claims"]["sub"].startswith("https://")
+
+
+def test_patient_message_sends_push_without_patient_details(appmod, client, push):
+    physio = add_user(appmod, "p@example.com")
+    _subscribe(client, physio)
+    with client.session_transaction() as s:
+        s.clear(); s["csrf"] = "t"
+    _send(client, physio, "t")
+    assert len(push) == 1
+    payload = push[0]["payload"]
+    assert payload["title"] == "New patient message"
+    assert payload["url"].startswith("/patient-inquiry/")
+    assert "Pat" not in payload["body"] and "knee" not in str(payload)
+
+
+def test_no_push_for_users_without_devices(appmod, client, push):
+    physio = add_user(appmod, "p@example.com")
+    with client.session_transaction() as s:
+        s["csrf"] = "t"
+    _send(client, physio, "t")
+    assert push == []
+
+
+def test_expired_device_is_forgotten(appmod, client, push, monkeypatch):
+    uid = add_user(appmod, "a@example.com")
+    _subscribe(client, uid)
+
+    class Gone(appmod.WebPushException):
+        def __init__(self):
+            Exception.__init__(self, "gone")
+            self.response = type("R", (), {"status_code": 410})()
+
+    def gone(**kwargs):
+        raise Gone()
+
+    monkeypatch.setattr(appmod, "webpush", gone)
+    appmod.send_push(uid, "t", "b", "/messages", "x")
+    assert _subs(appmod) == []

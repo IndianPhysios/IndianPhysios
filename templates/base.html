@@ -7,6 +7,10 @@
 <meta name="description" content="{% block description %}Indian Physios is a free professional network for physiotherapists across India. Patients can find qualified physiotherapists by city, PIN code and specialization.{% endblock %}">
 <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
 <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}">
+<link rel="manifest" href="{{ url_for('web_manifest') }}">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='images/apple-touch-icon.png') }}">
+<meta name="theme-color" content="#0b6e4f">
+<meta name="apple-mobile-web-app-title" content="Indian Physios">
 </head>
 
 <body class="{% if current_user %}ux-signed-in{% endif %}">
