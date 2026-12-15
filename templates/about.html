@@ -1,1 +1,64 @@
-{% extends "base.html" %}{% block content %}<div class="hero"><div><span class="pill">About Indian Physios</span><h1>A professional network built for physiotherapists.</h1><p>Indian Physios is designed to make it easier for physiotherapists across India to connect with peers, learn from one another, collaborate professionally and discover opportunities.</p><a class="btn" href="{{url_for('register')}}">Join Free</a></div></div>{% endblock %}
+{% extends "base.html" %}
+{% block title %}About · Indian Physios{% endblock %}
+{% block description %}Indian Physios is a free network that helps patients find trusted physiotherapists and helps physiotherapists across India connect, learn and grow.{% endblock %}
+{% block content %}
+<div class="ia-home ux-about">
+
+    <section class="ux-about-hero ia-bleed">
+        <div class="ux-about-hero-inner">
+            <div class="ux-about-copy">
+                <span class="ux-eyebrow">About Indian Physios</span>
+                <h1>Built by a physio, for physios and their patients</h1>
+                <p>Indian Physios makes it simple for patients to find a qualified physiotherapist nearby, and for physiotherapists across India to connect, learn from each other and find opportunities.</p>
+                <div class="ia-join-actions">
+                    <a class="btn" href="{{ url_for('find_physio') }}">Find a Physiotherapist</a>
+                    {% if not current_user %}<a class="btn ghost" href="{{ url_for('register') }}">Join as a Physio</a>{% else %}<a class="btn ghost" href="{{ url_for('directory') }}">Open the Directory</a>{% endif %}
+                </div>
+            </div>
+            <img src="{{ url_for('static', filename='images/home-clinic.jpg') }}" alt="A physiotherapy clinic room" loading="lazy">
+        </div>
+    </section>
+
+    <section class="ia-section">
+        <h2>What you can do here</h2>
+        <p class="ia-lead">One free place for the whole physiotherapy community.</p>
+        <div class="ux-about-grid">
+            <div class="ux-about-col">
+                <h3>For patients</h3>
+                <ul class="ux-ticks">
+                    <li>Search physios by city, PIN code and speciality</li>
+                    <li>See qualifications, experience and clinic details</li>
+                    <li>Message a physio directly, free of charge</li>
+                </ul>
+                <a href="{{ url_for('find_physio') }}">Find a physio →</a>
+            </div>
+            <div class="ux-about-col">
+                <h3>For physiotherapists</h3>
+                <ul class="ux-ticks">
+                    <li>A public profile that patients can find</li>
+                    <li>Connect and chat with physios across India</li>
+                    <li>Jobs, home-visit referrals, events and discussions</li>
+                </ul>
+                <a href="{{ url_for('register') if not current_user else url_for('dashboard') }}">{{ 'Create your free profile →' if not current_user else 'Go to your dashboard →' }}</a>
+            </div>
+        </div>
+    </section>
+
+    <section class="ia-physios ia-bleed">
+        <div class="ia-section ux-founder">
+            <div class="ux-founder-mark" aria-hidden="true">NP</div>
+            <div>
+                <span class="ux-eyebrow">Founder</span>
+                <h2>Dr. Nij Patel (PT)</h2>
+                <p>Indian Physios was started to give physiotherapists in India a professional home online, and to make good physiotherapy easier for patients to find.</p>
+                <p class="ux-founder-contact">
+                    <a href="mailto:patelnij24@gmail.com">patelnij24@gmail.com</a>
+                    <span aria-hidden="true">·</span>
+                    <a href="https://wa.me/916353157094" target="_blank" rel="noopener">WhatsApp 6353157094</a>
+                </p>
+            </div>
+        </div>
+    </section>
+
+</div>
+{% endblock %}

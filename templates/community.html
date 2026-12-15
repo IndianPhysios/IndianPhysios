@@ -1,1 +1,58 @@
-{% extends "base.html" %}{% block title %}Community · Indian Physios{% endblock %}{% block content %}<h1>Community</h1>{% if current_user %}<form class="card form" method="post"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><h3>Start a discussion</h3><input name="title" placeholder="Topic title" required><textarea name="body" placeholder="Share a question, case-learning topic or professional discussion..." required></textarea><button class="btn">Post</button></form>{% else %}<div class="card">Please <a href="{{url_for('login')}}">log in</a> to post.</div>{% endif %}{% for p in posts %}<div class="card"><h3>{{p.title}}</h3><p>{{p.body}}</p><small>Posted by {{p.name}} · {{p.created_at}}</small>{% if current_user and current_user.id != p.user_id %}<form method="post" action="{{url_for('submit_content_report',content_type='post',content_id=p.id)}}" style="margin-top:10px"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><select name="reason" required><option value="">Report reason</option><option value="spam">Spam</option><option value="harassment">Harassment</option><option value="misinformation">Misinformation</option><option value="inappropriate">Inappropriate content</option><option value="impersonation">Impersonation</option><option value="other">Other</option></select><input name="details" maxlength="1000" placeholder="Optional details"><button class="btn ghost" type="submit">Report post</button></form>{% endif %}</div>{% endfor %}{% endblock %}
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Community · Indian Physios{% endblock %}
+{% block content %}
+<div class="ux-page">
+
+<header class="ux-page-head">
+    <div>
+        <h1>Community</h1>
+        <p class="ux-lead">Ask questions, share cases and learn from physiotherapists across India.</p>
+    </div>
+</header>
+
+{% if current_user %}
+<details class="ux-composer"{% if not posts %} open{% endif %}>
+    <summary>
+        {{ ui.avatar(current_user['id'], current_user['name'], current_user['photo'], "sm") }}
+        <span class="ux-composer-prompt">Start a discussion…</span>
+        <span class="btn small">New post</span>
+    </summary>
+    <form class="ux-form" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Topic title
+            <input name="title" maxlength="200" placeholder="e.g. Best exercises after knee replacement?" required>
+        </label>
+        <label>Your post
+            <textarea name="body" maxlength="5000" placeholder="Share a question, case-learning topic or professional discussion..." required></textarea>
+        </label>
+        <p class="ux-hint">Please don't include patient names or anything that could identify a patient.</p>
+        <div class="ux-form-actions"><button class="btn" type="submit">Post</button></div>
+    </form>
+</details>
+{% endif %}
+
+<div class="ux-feed">
+{% for p in posts %}
+    <article class="ux-card ux-post">
+        <div class="ux-post-meta">
+            <a href="{{ url_for('profile', user_id=p.user_id) }}">{{ ui.avatar(p.user_id, p.name, p.photo, "sm") }}</a>
+            <div>
+                <a class="ux-author" href="{{ url_for('profile', user_id=p.user_id) }}">{{ p.name }}</a>
+                <span class="ux-meta"><time datetime="{{ p.created_at }}" title="{{ p.created_at|nicedate(true) }}">{{ p.created_at|ago }}</time></span>
+            </div>
+            {% if current_user and current_user.id != p.user_id %}{{ ui.report('post', p.id) }}{% endif %}
+        </div>
+        <h2 class="ux-card-title">{{ p.title }}</h2>
+        <p class="ux-body">{{ p.body }}</p>
+    </article>
+{% else %}
+    <div class="ux-empty">
+        <h2>No discussions yet</h2>
+        <p>Be the first to ask a question or share something useful with other physios.</p>
+    </div>
+{% endfor %}
+</div>
+
+</div>
+{% endblock %}

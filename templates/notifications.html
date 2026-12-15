@@ -1,5 +1,37 @@
-{% extends "base.html" %}{% block title %}Notifications · Indian Physios{% endblock %}{% block content %}
-<h1>🔔 Notifications</h1>
-<p class="muted">Updates about Home Visits and activity relevant to you.</p>
-{% for n in notifications %}<div class="card"><h3>{{n.title}}</h3><p>{{n.body}}</p><small>{{n.created_at}}</small>{% if n.home_visit_id %}<div style="margin-top:12px"><a class="btn small" href="{{url_for('home_visits')}}">View Home Visits</a></div>{% endif %}</div>{% else %}<div class="card"><h3>No notifications yet</h3><p class="muted">When a Home Visit is posted using your same PIN code, you'll see a notification here.</p></div>{% endfor %}
+{% extends "base.html" %}
+{% block title %}Notifications · Indian Physios{% endblock %}
+{% block content %}
+<div class="ux-page ux-page-narrow">
+
+<header class="ux-page-head">
+    <div>
+        <h1>Notifications</h1>
+        <p class="ux-lead">Home visits near you and other updates.</p>
+    </div>
+</header>
+
+{% if notifications %}
+<section class="ux-card ux-list-card">
+    {% for n in notifications %}
+    <div class="ux-list-row ux-notif{% if not n.read_at %} unread{% endif %}">
+        <span class="ux-notif-icon" aria-hidden="true">{% if n.home_visit_id %}🏠{% else %}🔔{% endif %}</span>
+        <div class="ux-person-text">
+            <strong>{{ n.title }}</strong>
+            <span class="ux-inbox-preview">{{ n.body }}</span>
+            <time class="ux-meta" datetime="{{ n.created_at }}">{{ n.created_at|ago }}</time>
+        </div>
+        {% if n.home_visit_id %}
+        <div class="ux-row-actions"><a class="btn small ghost" href="{{ url_for('home_visits') }}">View</a></div>
+        {% endif %}
+    </div>
+    {% endfor %}
+</section>
+{% else %}
+<div class="ux-empty">
+    <h2>You're all caught up</h2>
+    <p>When a home visit is posted with your PIN code, you'll see it here.</p>
+</div>
+{% endif %}
+
+</div>
 {% endblock %}

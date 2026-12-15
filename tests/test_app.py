@@ -483,3 +483,236 @@ def test_find_physio_has_photo_hero_and_indian_examples(client):
     assert "images/find-hero.jpg" in html
     assert "e.g. Gujarat" in html and "e.g. Ahmedabad" in html and "e.g. 380001" in html
     assert "Iowa" not in html and "Cedar Rapids" not in html and "52402" not in html
+# --- UI refresh: shared header, filters and pages -------------------------
+
+def test_display_filters(appmod):
+    assert appmod.initials("Dr. Nij Patel") == "NP"
+    assert appmod.initials("riya") == "R"
+    assert appmod.initials("") == "?"
+    assert appmod.nice_date("2026-12-05T09:07:00") == "5 Dec 2026"
+    assert appmod.nice_date("2026-12-05T09:07:00", True) == "5 Dec 2026, 09:07"
+    assert appmod.nice_date("2027-01-18") == "18 Jan 2027"
+    assert appmod.nice_date("not a date") == "not a date"
+    assert appmod.time_ago(appmod.now()) == "just now"
+    assert appmod.time_ago("2020-01-02T00:00:00") == "2 Jan 2020"
+
+
+def _seed_content(mod, a, b):
+    c = mod.db()
+    c.execute("INSERT INTO connections(requester_id,receiver_id,status,created_at) VALUES(?,?,'accepted',?)", (a, b, NEW))
+    c.execute("INSERT INTO messages(sender_id,receiver_id,body,created_at) VALUES(?,?,?,?)", (b, a, "Hello from B", NEW))
+    c.execute("INSERT INTO posts(user_id,title,body,created_at) VALUES(?,?,?,?)", (b, "Post title", "Post body", NEW))
+    c.execute("INSERT INTO jobs(user_id,title,organization,city,description,created_at) VALUES(?,?,?,?,?,?)", (b, "Senior Physio", "Move Well", "Surat", "Details", NEW))
+    c.execute("INSERT INTO home_visits(user_id,location,diagnosis,physio_need,details,pincode,created_at) VALUES(?,?,?,?,?,?,?)", (b, "Adajan", "Stroke", "Neuro rehab", "Evenings", "395009", NEW))
+    c.execute("INSERT INTO events(user_id,title,location,event_date,description,created_at) VALUES(?,?,?,?,?,?)", (b, "Future Workshop", "Pune", "2999-01-18", "x", NEW))
+    c.execute("INSERT INTO events(user_id,title,location,event_date,description,created_at) VALUES(?,?,?,?,?,?)", (b, "Old Meetup", "Pune", "2001-01-18", "x", NEW))
+    c.commit(); c.close()
+
+
+def test_signed_in_pages_render_with_new_header(appmod, client):
+    a = add_user(appmod, "a@example.com", name="Dr. Asha Rao")
+    b = add_user(appmod, "b@example.com", name="Dr. Bina Shah", photo=False)
+    _seed_content(appmod, a, b)
+    login_as(client, a)
+    for path in ["/dashboard", "/directory", "/community", "/jobs", "/home-visits", "/events", "/connections",
+                 "/messages", f"/messages/{b}", "/notifications", f"/profile/{b}", "/about"]:
+        r = client.get(path)
+        assert r.status_code == 200, path
+        html = r.get_data(as_text=True)
+        assert 'class="ux-nav"' in html and 'class="ux-tabbar"' in html, path
+    html = client.get("/community").get_data(as_text=True)
+    assert "Post title" in html and 'class="ux-report"' in html  # report form is tucked into a menu
+    assert ">BS<" in html  # initials avatar for a member without a photo
+    thread = client.get(f"/messages/{b}").get_data(as_text=True)
+    assert "Hello from B" in thread and "ux-bubble" in thread
+
+
+def test_events_split_upcoming_and_past(appmod, client):
+    a = add_user(appmod, "a@example.com")
+    b = add_user(appmod, "b@example.com")
+    _seed_content(appmod, a, b)
+    login_as(client, a)
+    html = client.get("/events").get_data(as_text=True)
+    assert html.index("Upcoming") < html.index("Future Workshop") < html.index("Past events") < html.index("Old Meetup")
+
+
+def test_directory_city_and_state_filters(appmod, client):
+    add_user(appmod, "a@example.com", name="Anand Physio", city="Anand", state="Gujarat")
+    add_user(appmod, "p@example.com", name="Pune Physio", city="Pune", state="Maharashtra")
+    viewer = add_user(appmod, "v@example.com", name="Viewer", city="Delhi", state="Delhi")
+    login_as(client, viewer)
+    html = client.get("/directory?city=pune").get_data(as_text=True)
+    assert "Pune Physio" in html and "Anand Physio" not in html
+    html = client.get("/directory?state=Gujarat").get_data(as_text=True)
+    assert "Anand Physio" in html and "Pune Physio" not in html
+
+
+def test_logged_out_header_unchanged(client):
+    html = client.get("/").get_data(as_text=True)
+    assert "Join as a Physio" in html and 'class="ux-nav"' not in html and "ux-tabbar" not in html
+
+# --- Speed ----------------------------------------------------------------
+
+def test_static_urls_are_versioned_and_cached_long(appmod, client):
+    html = client.get("/about").get_data(as_text=True)
+    assert "/static/style.css?v=" in html
+    href = html.split('href="/static/style.css?v=')[1].split('"')[0]
+    r = client.get(f"/static/style.css?v={href}")
+    assert r.status_code == 200
+    assert "max-age=31536000" in r.headers["Cache-Control"]
+    # Images named inside style.css have no version and are cached for a day.
+    r = client.get("/static/images/physio-bg.webp")
+    assert r.status_code == 200 and "max-age=86400" in r.headers["Cache-Control"]
+
+
+def test_signed_in_pages_do_not_load_photo_bytes(appmod, client):
+    uid = add_user(appmod, "a@example.com")
+    login_as(client, uid)
+    with appmod.app.test_request_context():
+        from flask import session
+        session["user_id"] = uid
+        u = appmod.current_user()
+        assert "photo_data" not in u and u["photo"]
+
+
+def test_edit_profile_without_new_photo_keeps_photo(appmod, client):
+    uid = add_user(appmod, "a@example.com")
+    tok = login_as(client, uid)
+    r = client.post("/profile/edit", data={"csrf_token": tok, "name": "Renamed", "pincode": "380001"})
+    assert r.status_code == 302
+    c = appmod.db(); row = c.execute("SELECT name,photo_data FROM users WHERE id=?", (uid,)).fetchone(); c.close()
+    assert row["name"] == "Renamed" and bytes(row["photo_data"]) == b"\xff\xd8\xff-jpeg"
+    assert client.get(f"/media/profile/{uid}").status_code == 200
+
+
+# --- Phone notifications (web push) -------------------------------------------
+
+SUB = {"endpoint": "https://fcm.googleapis.com/fcm/send/abc123", "keys": {"p256dh": "BPkey", "auth": "authkey"}}
+
+
+@pytest.fixture()
+def push(appmod, monkeypatch):
+    monkeypatch.setenv("VAPID_PUBLIC_KEY", "BPublicKeyForTests")
+    monkeypatch.setenv("VAPID_PRIVATE_KEY", "private-key-for-tests")
+    calls = []
+
+    def fake_webpush(subscription_info, data, **kwargs):
+        calls.append({"endpoint": subscription_info["endpoint"], "payload": __import__("json").loads(data), **kwargs})
+
+    monkeypatch.setattr(appmod, "webpush", fake_webpush)
+    monkeypatch.setattr(appmod, "run_in_background", lambda fn, *args: fn(*args))
+    return calls
+
+
+def _subscribe(client, uid, sub=SUB):
+    token = login_as(client, uid)
+    return client.post("/push/subscribe", json=sub, headers={"X-CSRF-Token": token})
+
+
+def _subs(mod):
+    c = mod.db()
+    rows = [dict(r) for r in c.execute("SELECT user_id, endpoint FROM push_subscriptions").fetchall()]
+    c.close()
+    return rows
+
+
+def test_push_card_hidden_without_keys(appmod, client, monkeypatch):
+    monkeypatch.delenv("VAPID_PUBLIC_KEY", raising=False)
+    uid = add_user(appmod, "a@example.com")
+    login_as(client, uid)
+    assert "data-push-card" not in client.get("/messages").get_data(as_text=True)
+    assert client.post("/push/subscribe", json=SUB, headers={"X-CSRF-Token": "t"}).status_code == 503
+
+
+def test_push_card_shown_with_keys(appmod, client, push):
+    uid = add_user(appmod, "a@example.com")
+    login_as(client, uid)
+    for path in ("/messages", "/dashboard"):
+        html = client.get(path).get_data(as_text=True)
+        assert "data-push-card" in html and 'data-key="BPublicKeyForTests"' in html and 'data-csrf="t"' in html
+        assert "Add to Home Screen" in html
+
+
+def test_service_worker_and_manifest(appmod, client):
+    r = client.get("/sw.js")
+    assert r.status_code == 200 and r.mimetype == "application/javascript"
+    assert "showNotification" in r.get_data(as_text=True)
+    m = client.get("/manifest.webmanifest")
+    assert m.status_code == 200 and m.get_json()["display"] == "standalone"
+
+
+def test_subscribe_needs_login_and_csrf(appmod, client, push):
+    assert client.post("/push/subscribe", json=SUB).status_code == 400  # no CSRF token
+    client.get("/login")
+    with client.session_transaction() as s:
+        s["csrf"] = "t"
+    assert client.post("/push/subscribe", json=SUB, headers={"X-CSRF-Token": "t"}).status_code == 401
+
+
+def test_subscribe_validates_and_moves_device_between_accounts(appmod, client, push):
+    a = add_user(appmod, "a@example.com")
+    b = add_user(appmod, "b@example.com")
+    assert _subscribe(client, a, {"endpoint": "http://evil.example/x", "keys": {"p256dh": "x", "auth": "y"}}).status_code == 400
+    assert _subscribe(client, a).status_code == 200
+    assert _subscribe(client, a).status_code == 200  # same device twice: one row
+    assert _subs(appmod) == [{"user_id": a, "endpoint": SUB["endpoint"]}]
+    assert _subscribe(client, b).status_code == 200  # someone else signs in on that phone
+    assert _subs(appmod) == [{"user_id": b, "endpoint": SUB["endpoint"]}]
+    token = login_as(client, b)
+    assert client.post("/push/unsubscribe", json={"endpoint": SUB["endpoint"]}, headers={"X-CSRF-Token": token}).status_code == 200
+    assert _subs(appmod) == []
+
+
+def test_physio_message_sends_push_without_message_text(appmod, client, push):
+    a = add_user(appmod, "a@example.com", name="Dr. Asha Rao")
+    b = add_user(appmod, "b@example.com", name="Dr. Bina Shah")
+    c = appmod.db()
+    c.execute("INSERT INTO connections(requester_id,receiver_id,status,created_at) VALUES(?,?,'accepted',?)", (a, b, NEW))
+    c.commit(); c.close()
+    _subscribe(client, b)
+    token = login_as(client, a)
+    client.post(f"/messages/{b}", data={"csrf_token": token, "body": "Private case details"})
+    assert len(push) == 1
+    payload = push[0]["payload"]
+    assert payload["title"] == "New message from Dr. Asha Rao"
+    assert payload["url"] == f"/messages/{a}"
+    assert "Private case details" not in str(payload)
+    assert push[0]["vapid_claims"]["sub"].startswith("https://")
+
+
+def test_patient_message_sends_push_without_patient_details(appmod, client, push):
+    physio = add_user(appmod, "p@example.com")
+    _subscribe(client, physio)
+    with client.session_transaction() as s:
+        s.clear(); s["csrf"] = "t"
+    _send(client, physio, "t")
+    assert len(push) == 1
+    payload = push[0]["payload"]
+    assert payload["title"] == "New patient message"
+    assert payload["url"].startswith("/patient-inquiry/")
+    assert "Pat" not in payload["body"] and "knee" not in str(payload)
+
+
+def test_no_push_for_users_without_devices(appmod, client, push):
+    physio = add_user(appmod, "p@example.com")
+    with client.session_transaction() as s:
+        s["csrf"] = "t"
+    _send(client, physio, "t")
+    assert push == []
+
+
+def test_expired_device_is_forgotten(appmod, client, push, monkeypatch):
+    uid = add_user(appmod, "a@example.com")
+    _subscribe(client, uid)
+
+    class Gone(appmod.WebPushException):
+        def __init__(self):
+            Exception.__init__(self, "gone")
+            self.response = type("R", (), {"status_code": 410})()
+
+    def gone(**kwargs):
+        raise Gone()
+
+    monkeypatch.setattr(appmod, "webpush", gone)
+    appmod.send_push(uid, "t", "b", "/messages", "x")
+    assert _subs(appmod) == []
