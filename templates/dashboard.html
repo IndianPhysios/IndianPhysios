@@ -27,7 +27,7 @@
             <div>
                 <span class="ux-eyebrow">Your profile</span>
                 <h2 id="profile-progress-title" class="ux-card-title">Profile {{ completion.percent }}% complete</h2>
-                <p class="ux-meta">Complete profiles get more patient inquiries and can appear in Top Physios on the homepage.</p>
+                <p class="ux-meta">Reach 100% to get the <strong>✓ Verified</strong> badge next to your name. Complete profiles also get more patient inquiries and can appear in Top Physios.</p>
             </div>
             <a class="btn" href="{{ url_for('edit_profile') }}">Complete profile</a>
         </div>
@@ -45,8 +45,8 @@
     <section class="ux-card ux-progress-card ux-progress-done">
         <span class="ux-progress-check" aria-hidden="true">✓</span>
         <div>
-            <h2 class="ux-card-title">Your profile is 100% complete</h2>
-            <p class="ux-meta">Nice work. Keep it up to date so patients and colleagues see the latest.</p>
+            <h2 class="ux-card-title">Your profile is 100% complete {{ ui.verified(user, "lg") }}</h2>
+            <p class="ux-meta">{% if user.verified_physio %}Patients and physios see the Verified badge next to your name. Keep these details filled in to keep it.{% else %}Nice work. Keep it up to date so patients and colleagues see the latest.{% endif %}</p>
         </div>
     </section>
     {% endif %}

@@ -44,11 +44,11 @@
     <a class="ux-card ux-person-card" href="{{ url_for('profile', user_id=u.id) }}">
         {{ ui.avatar(u.id, u.name, u.photo, "lg") }}
         <div class="ux-person-body">
-            <h2 class="ux-card-title">{{ u.name }}</h2>
+            <h2 class="ux-card-title">{{ u.name }} {{ ui.verified(u) }}</h2>
             <p class="ux-person-role">{{ u.specialization or "Physiotherapist" }}{% if u.qualification %} · {{ u.qualification }}{% endif %}</p>
             {% if u.city or u.state %}<p class="ux-meta">📍 {{ u.city or "" }}{% if u.city and u.state %}, {% endif %}{{ u.state or "" }}</p>{% endif %}
             <div class="ux-chips">
-                {% if u.verified_physio %}<span class="ux-chip ux-chip-ok">✓ Verified physio</span>{% elif u.verified_email %}<span class="ux-chip ux-chip-muted">✓ Email verified</span>{% endif %}
+                {% if not u.verified_physio and u.verified_email %}<span class="ux-chip ux-chip-muted">✓ Email verified</span>{% endif %}
             </div>
         </div>
         <span class="ux-person-cta">View profile →</span>
