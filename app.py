@@ -262,6 +262,12 @@ def featured_missing(user):
     return missing
 
 TOP_PHYSIOS_LIMIT = 12
+# Profiles created before Top Physios launched are featured with just a photo (Nij's exception, Dec 15 2026).
+# New sign-ups must opt in and have a complete profile.
+TOP_PHYSIOS_LAUNCH = "2026-12-15T14:31:00"
+
+def is_legacy_profile(user):
+    return (user["created_at"] or "") < TOP_PHYSIOS_LAUNCH
 
 # Lightweight rate limiting suitable for the free single-instance launch.
 _rate = {}
@@ -431,15 +437,14 @@ def home():
     c=db(); counts={k:c.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"] for k,t in [("physios","users"),("jobs","jobs"),("events","events"),("home_visits","home_visits")]}
     # Top Physios: only physios who opted in (feature_on_home) and have a complete profile. Staff accounts are never listed.
     rows=c.execute("""SELECT users.id,users.name,users.qualification,users.specialization,users.experience,users.graduation_year,
-        users.city,users.state,users.verified_physio,users.photo FROM users
+        users.city,users.state,users.verified_physio,users.photo,users.created_at FROM users
         LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id
         WHERE COALESCE(cm.status,'visible')='visible' AND users.verified_email=1 AND users.disabled=0
         AND COALESCE(users.role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(users.email)<>?
-        AND users.feature_on_home=1 AND COALESCE(users.photo,'')<>''
-        AND COALESCE(users.specialization,'')<>'' AND COALESCE(users.city,'')<>''""",(admin_email(),)).fetchall()
+        AND users.feature_on_home=1 AND COALESCE(users.photo,'')<>''""",(admin_email(),)).fetchall()
     eligible=[]
     for r in rows:
-        if featured_missing(r): continue
+        if not is_legacy_profile(r) and featured_missing(r): continue
         p=dict(r); p["degree_rank"]=degree_rank(r["qualification"]); p["years"]=years_after_graduation(r)
         p["degree"]={2:"MPT",1:"BPT"}.get(p["degree_rank"], clean_text(r["qualification"],20))
         eligible.append(p)
@@ -448,7 +453,15 @@ def home():
     # Rank: MPT before BPT, then more years after graduation first; ties are shuffled so the order changes between visits.
     random.shuffle(eligible)
     featured=sorted(eligible,key=lambda p:(-p["degree_rank"],-(p["years"] or 0)))
-    c.close(); return render_template("home.html",counts=counts,featured=featured)
+    # Until any physio opts in to Top Physios, keep showing the earlier photo cards (physios with a photo).
+    fallback=[]
+    if not featured:
+        fallback=c.execute("""SELECT users.id,users.name,users.specialization,users.experience,users.city,users.state,users.verified_physio FROM users
+            LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id
+            WHERE COALESCE(cm.status,'visible')='visible' AND users.verified_email=1 AND users.disabled=0
+            AND COALESCE(users.role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(users.email)<>?
+            AND COALESCE(users.photo,'')<>'' ORDER BY users.verified_physio DESC, users.id DESC LIMIT 3""",(admin_email(),)).fetchall()
+    c.close(); return render_template("home.html",counts=counts,featured=featured,fallback=fallback)
 
 @app.route("/register",methods=["GET","POST"])
 def register():
@@ -648,7 +661,7 @@ def edit_profile():
         if grad_raw and graduation_year is None: flash("Please enter a valid graduation year, for example 2018.","error"); return redirect(url_for("edit_profile"))
         feature_on_home=1 if request.form.get("feature_on_home") else 0
         c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=?,photo_mime=?,graduation_year=?,feature_on_home=? WHERE id=?",(clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,graduation_year,feature_on_home,u["id"])); c.commit(); c.close(); flash("Profile updated successfully.","success"); return redirect(url_for("profile",user_id=u["id"]))
-    return render_template("edit_profile.html",user=u,feature_missing=featured_missing(u))
+    return render_template("edit_profile.html",user=u,feature_missing=[] if is_legacy_profile(u) else featured_missing(u))
 
 @app.route("/media/profile/<int:user_id>")
 def profile_media(user_id):

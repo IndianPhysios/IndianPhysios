@@ -115,6 +115,27 @@
         setInterval(function () { if (!paused && track.scrollWidth > track.clientWidth + 4) move(1); }, 4000);
     })();
     </script>
+    {% elif fallback %}
+    <section class="ia-physios ia-bleed">
+        <div class="ia-section">
+            <div class="ia-row-head">
+                <h2>Physiotherapists on Indian Physios</h2>
+                <a href="{{ url_for('find_physio') }}">See all physios</a>
+            </div>
+            <div class="ia-cards">
+                {% for p in fallback %}
+                <a class="ia-card" href="{{ url_for('public_physio', user_id=p.id) }}">
+                    <img src="{{ url_for('profile_media', user_id=p.id) }}" alt="{{ p.name }}">
+                    <div class="ia-card-body">
+                        <h3>{{ p.name }}</h3>
+                        {% if p.verified_physio %}<p class="ia-verified">Verified physiotherapist</p>{% endif %}
+                        <p>{{ [p.specialization, p.city, p.experience] | select | join(' · ') }}</p>
+                    </div>
+                </a>
+                {% endfor %}
+            </div>
+        </div>
+    </section>
     {% endif %}
 
     <section class="ia-section ia-join">
