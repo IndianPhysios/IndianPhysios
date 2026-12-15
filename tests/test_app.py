@@ -33,9 +33,12 @@ def client(appmod):
     return appmod.app.test_client()
 
 
+NEW = "2026-12-16T00:00:00"
+
+
 def add_user(mod, email, name="Test Physio", verified_email=1, verified_physio=0, disabled=0, role="user",
              state="Gujarat", city="Anand", photo=True, website="", qualification="", specialization="",
-             graduation_year=None, experience="", feature_on_home=0):
+             graduation_year=None, experience="", feature_on_home=0, created_at=NEW):
     c = mod.db()
     cur = c.execute(
         "INSERT INTO users(name,email,password_hash,state,city,pincode,verified_email,verified_physio,disabled,role,photo,photo_data,photo_mime,website,"
@@ -44,7 +47,7 @@ def add_user(mod, email, name="Test Physio", verified_email=1, verified_physio=0
         (name, email, mod.generate_password_hash("correct horse battery"), state, city, "388001", verified_email,
          verified_physio, disabled, role, "user_x.jpeg" if photo else "", b"\xff\xd8\xff-jpeg" if photo else None,
          "image/jpeg" if photo else "", website, qualification, specialization, graduation_year, experience,
-         feature_on_home, mod.now()),
+         feature_on_home, created_at),
     )
     c.commit()
     uid = cur.lastrowid
@@ -432,3 +435,13 @@ def test_edit_profile_consent_and_graduation_year(client, appmod):
                                        "specialization": "Ortho", "graduation_year": "2017"},
                 content_type="multipart/form-data")
     assert _user_by_email(appmod, "me@example.com")["feature_on_home"] == 0
+
+
+def test_legacy_profiles_featured_with_only_a_photo(client, appmod):
+    old = "2026-09-11T05:00:00"
+    add_user(appmod, "old@example.com", name="Old Photo Physio", qualification="BPT", feature_on_home=1, created_at=old)
+    add_user(appmod, "oldoff@example.com", name="Old Optout Physio", feature_on_home=0, created_at=old)
+    add_user(appmod, "new@example.com", name="New Incomplete Physio", feature_on_home=1)
+    html = client.get("/").get_data(as_text=True)
+    assert "Top Physios" in html and "Old Photo Physio" in html
+    assert "Old Optout Physio" not in html and "New Incomplete Physio" not in html
