@@ -342,6 +342,56 @@ def security_headers(response):
 
 app.add_template_filter(safe_website, "safe_url")
 
+
+def initials(name):
+    """Two-letter initials for avatars, skipping titles like "Dr."."""
+    words = [w for w in str(name or "").replace(".", " ").split() if w.lower() not in ("dr", "mr", "mrs", "ms", "prof")]
+    return ("".join(w[0] for w in words[:2]) or "?").upper()
+
+
+def _parse_when(value):
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value
+    try:
+        return datetime.fromisoformat(str(value).strip().replace("Z", ""))
+    except ValueError:
+        return None
+
+
+def nice_date(value, with_time=False):
+    """15 Dec 2026 (or 15 Dec 2026, 09:14). Falls back to the raw value."""
+    when = _parse_when(value)
+    if not when:
+        return value or ""
+    text = f"{when.day} {when.strftime('%b %Y')}"
+    return f"{text}, {when.strftime('%H:%M')}" if with_time else text
+
+
+def time_ago(value):
+    """Short relative time for feeds: "just now", "5 min ago", "3 days ago", else the date."""
+    when = _parse_when(value)
+    if not when:
+        return value or ""
+    seconds = (datetime.utcnow() - when).total_seconds()
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        hours = int(seconds // 3600)
+        return f"{hours} hour{'s' if hours != 1 else ''} ago"
+    if seconds < 7 * 86400:
+        days = int(seconds // 86400)
+        return f"{days} day{'s' if days != 1 else ''} ago"
+    return nice_date(when)
+
+
+app.add_template_filter(initials, "initials")
+app.add_template_filter(nice_date, "nicedate")
+app.add_template_filter(time_ago, "ago")
+
 @app.context_processor
 def inject():
     u=current_user(); unread=unread_notifications=0
@@ -848,11 +898,11 @@ def directory():
     login_redirect = require_login()
     if login_redirect:
         return login_redirect
-    q=request.args.get("q","").strip(); state=request.args.get("state","").strip(); pincode=request.args.get("pincode","").strip(); specialization=request.args.get("specialization","").strip(); c=db()
-    if q or state or pincode or specialization:
-        like=f"%{q}%"; sl=f"%{specialization}%"; pl=f"%{pincode}%"; users=c.execute("SELECT users.* FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE COALESCE(cm.status,'visible')='visible' AND users.disabled=0 AND users.verified_email=1 AND (users.name LIKE ? OR users.specialization LIKE ? OR users.qualification LIKE ? OR users.city LIKE ?) AND (?='' OR users.state=?) AND (?='' OR users.pincode LIKE ?) AND (?='' OR users.specialization LIKE ?) ORDER BY users.name",(like,like,like,like,state,state,pl,pl,sl,sl)).fetchall()
+    q=request.args.get("q","").strip(); state=request.args.get("state","").strip(); city=request.args.get("city","").strip(); pincode=request.args.get("pincode","").strip(); specialization=request.args.get("specialization","").strip(); c=db()
+    if q or state or city or pincode or specialization:
+        like=f"%{q}%"; sl=f"%{specialization}%"; pl=f"%{pincode}%"; cl=f"%{city.lower()}%"; users=c.execute("SELECT users.* FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE COALESCE(cm.status,'visible')='visible' AND users.disabled=0 AND users.verified_email=1 AND (users.name LIKE ? OR users.specialization LIKE ? OR users.qualification LIKE ? OR users.city LIKE ?) AND (?='' OR LOWER(TRIM(users.state))=?) AND (?='' OR LOWER(users.city) LIKE ?) AND (?='' OR users.pincode LIKE ?) AND (?='' OR users.specialization LIKE ?) ORDER BY users.name",(like,like,like,like,state,state.lower(),city,cl,pincode,pl,specialization,sl)).fetchall()
     else: users=c.execute("SELECT users.* FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE users.verified_email=1 AND users.disabled=0 AND COALESCE(cm.status,'visible')='visible' ORDER BY users.name").fetchall()
-    c.close(); return render_template("directory.html",users=users,q=q,state=state,pincode=pincode,specialization=specialization)
+    c.close(); return render_template("directory.html",users=users,q=q,state=state,city=city,pincode=pincode,specialization=specialization,states=INDIAN_STATES)
 
 # Keep the existing connection, messaging, community, jobs, home visits, notifications, events and admin routes.
 @app.route("/find-physio")
@@ -1088,7 +1138,7 @@ def connections():
     if login_redirect:
         return login_redirect
     u=current_user()
-    c=db(); incoming=c.execute("SELECT connections.id,users.id AS user_id,users.name,users.specialization,users.city,users.state FROM connections JOIN users ON users.id=connections.requester_id WHERE connections.receiver_id=? AND connections.status='pending' ORDER BY connections.id DESC",(u["id"],)).fetchall(); outgoing=c.execute("SELECT connections.id,users.id AS user_id,users.name,users.specialization,users.city,users.state FROM connections JOIN users ON users.id=connections.receiver_id WHERE connections.requester_id=? AND connections.status='pending' ORDER BY connections.id DESC",(u["id"],)).fetchall(); accepted=c.execute("SELECT users.id,users.name,users.specialization,users.city,users.state FROM connections JOIN users ON users.id=CASE WHEN connections.requester_id=? THEN connections.receiver_id ELSE connections.requester_id END WHERE (connections.requester_id=? OR connections.receiver_id=?) AND connections.status='accepted' ORDER BY users.name",(u["id"],u["id"],u["id"])).fetchall(); c.close(); return render_template("connections.html",incoming=incoming,outgoing=outgoing,accepted=accepted)
+    c=db(); incoming=c.execute("SELECT connections.id,users.id AS user_id,users.name,users.photo,users.specialization,users.city,users.state FROM connections JOIN users ON users.id=connections.requester_id WHERE connections.receiver_id=? AND connections.status='pending' ORDER BY connections.id DESC",(u["id"],)).fetchall(); outgoing=c.execute("SELECT connections.id,users.id AS user_id,users.name,users.photo,users.specialization,users.city,users.state FROM connections JOIN users ON users.id=connections.receiver_id WHERE connections.requester_id=? AND connections.status='pending' ORDER BY connections.id DESC",(u["id"],)).fetchall(); accepted=c.execute("SELECT users.id,users.name,users.photo,users.specialization,users.city,users.state FROM connections JOIN users ON users.id=CASE WHEN connections.requester_id=? THEN connections.receiver_id ELSE connections.requester_id END WHERE (connections.requester_id=? OR connections.receiver_id=?) AND connections.status='accepted' ORDER BY users.name",(u["id"],u["id"],u["id"])).fetchall(); c.close(); return render_template("connections.html",incoming=incoming,outgoing=outgoing,accepted=accepted)
 
 @app.route("/connection/<int:connection_id>/<action>",methods=["POST"])
 def connection_action(connection_id,action):
@@ -1194,7 +1244,7 @@ def community():
             title=request.form.get("title","").strip();body=request.form.get("body","").strip()
             if title and body and len(title)<=200 and len(body)<=5000:c=db();c.execute("INSERT INTO posts(user_id,title,body,created_at) VALUES(?,?,?,?)",(u["id"],title,body,now()));c.commit();c.close()
         return redirect(url_for("community"))
-    c=db();posts=c.execute("SELECT posts.*,users.name FROM posts JOIN users ON users.id=posts.user_id LEFT JOIN content_moderation cm ON cm.content_type='post' AND cm.content_id=posts.id WHERE COALESCE(cm.status,'visible')='visible' ORDER BY posts.id DESC").fetchall();c.close();return render_template("community.html",posts=posts)
+    c=db();posts=c.execute("SELECT posts.*,users.name,users.photo FROM posts JOIN users ON users.id=posts.user_id LEFT JOIN content_moderation cm ON cm.content_type='post' AND cm.content_id=posts.id WHERE COALESCE(cm.status,'visible')='visible' ORDER BY posts.id DESC").fetchall();c.close();return render_template("community.html",posts=posts)
 
 @app.route("/jobs",methods=["GET","POST"])
 def jobs():
@@ -1208,7 +1258,7 @@ def jobs():
         if all(fields) and len(fields[0])<=200 and len(fields[3])<=5000:c=db();c.execute("INSERT INTO jobs(user_id,title,organization,city,description,created_at) VALUES(?,?,?,?,?,?)",(u["id"],*fields,now()));c.commit();c.close();flash("Job posted successfully.","success")
         else:flash("Please complete all job fields.","error")
         return redirect(url_for("jobs"))
-    q=request.args.get("q","").strip();c=db();like=f"%{q}%";rows=c.execute("SELECT jobs.*,users.name FROM jobs JOIN users ON users.id=jobs.user_id LEFT JOIN content_moderation cm ON cm.content_type='job' AND cm.content_id=jobs.id WHERE COALESCE(cm.status,'visible')='visible' AND ((?='') OR jobs.title LIKE ? OR jobs.organization LIKE ? OR jobs.city LIKE ? OR jobs.description LIKE ?) ORDER BY jobs.id DESC",(q,like,like,like,like)).fetchall();c.close();return render_template("jobs.html",jobs=rows,q=q)
+    q=request.args.get("q","").strip();c=db();like=f"%{q}%";rows=c.execute("SELECT jobs.*,users.name,users.photo FROM jobs JOIN users ON users.id=jobs.user_id LEFT JOIN content_moderation cm ON cm.content_type='job' AND cm.content_id=jobs.id WHERE COALESCE(cm.status,'visible')='visible' AND ((?='') OR jobs.title LIKE ? OR jobs.organization LIKE ? OR jobs.city LIKE ? OR jobs.description LIKE ?) ORDER BY jobs.id DESC",(q,like,like,like,like)).fetchall();c.close();return render_template("jobs.html",jobs=rows,q=q)
 
 @app.route("/home-visits",methods=["GET","POST"])
 def home_visits():
@@ -1224,7 +1274,7 @@ def home_visits():
         c=db();cur=c.execute("INSERT INTO home_visits(user_id,location,diagnosis,physio_need,details,pincode,created_at) VALUES(?,?,?,?,?,?,?)",(u["id"],location,diagnosis,physio_need,details,pincode,now()));visit_id=cur.lastrowid;nearby=c.execute("SELECT id FROM users WHERE id<>? AND pincode=? AND verified_email=1",(u["id"],pincode)).fetchall()
         for person in nearby:c.execute("INSERT INTO notifications(user_id,home_visit_id,title,body,created_at) VALUES(?,?,?,?,?)",(person["id"],visit_id,"New Home Visit near you",f"A Home Visit opportunity was posted in your PIN code area. Open Home Visits to review the case.",now()))
         c.commit();c.close();flash(f"Home Visit posted successfully. {len(nearby)} physiotherapist(s) in the same PIN code area were notified.","success");return redirect(url_for("home_visits"))
-    q=request.args.get("q","").strip();c=db();like=f"%{q}%";visits=c.execute("SELECT home_visits.*,users.name,users.email FROM home_visits JOIN users ON users.id=home_visits.user_id WHERE (?='') OR home_visits.location LIKE ? OR home_visits.pincode LIKE ? OR home_visits.diagnosis LIKE ? OR home_visits.physio_need LIKE ? OR home_visits.details LIKE ? ORDER BY home_visits.id DESC",(q,like,like,like,like,like)).fetchall();c.close();return render_template("home_visits.html",visits=visits,q=q)
+    q=request.args.get("q","").strip();c=db();like=f"%{q}%";visits=c.execute("SELECT home_visits.*,users.name,users.email,users.photo FROM home_visits JOIN users ON users.id=home_visits.user_id WHERE (?='') OR home_visits.location LIKE ? OR home_visits.pincode LIKE ? OR home_visits.diagnosis LIKE ? OR home_visits.physio_need LIKE ? OR home_visits.details LIKE ? ORDER BY home_visits.id DESC",(q,like,like,like,like,like)).fetchall();c.close();return render_template("home_visits.html",visits=visits,q=q)
 
 @app.route("/notifications")
 def notifications():
@@ -1245,7 +1295,7 @@ def events():
         fields=[request.form.get(x,"").strip() for x in ("title","location","event_date","description")]
         if all(fields):c=db();c.execute("INSERT INTO events(user_id,title,location,event_date,description,created_at) VALUES(?,?,?,?,?,?)",(u["id"],*fields,now()));c.commit();c.close();flash("Event posted successfully.","success")
         return redirect(url_for("events"))
-    c=db();rows=c.execute("SELECT events.*,users.name FROM events JOIN users ON users.id=events.user_id LEFT JOIN content_moderation cm ON cm.content_type='event' AND cm.content_id=events.id WHERE COALESCE(cm.status,'visible')='visible' ORDER BY event_date").fetchall();c.close();return render_template("events.html",events=rows)
+    c=db();rows=c.execute("SELECT events.*,users.name,users.photo FROM events JOIN users ON users.id=events.user_id LEFT JOIN content_moderation cm ON cm.content_type='event' AND cm.content_id=events.id WHERE COALESCE(cm.status,'visible')='visible' ORDER BY event_date").fetchall();c.close();today=datetime.utcnow().date().isoformat();upcoming=[e for e in rows if str(e["event_date"])>=today];past=[e for e in rows if str(e["event_date"])<today][::-1];return render_template("events.html",events=upcoming+past,upcoming=upcoming,past=past)
 
 @app.route("/admin")
 def admin():

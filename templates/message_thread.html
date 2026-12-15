@@ -1,7 +1,65 @@
-{% extends "base.html" %}{% block title %}Message {{target.name}} · Indian Physios{% endblock %}{% block content %}
-<div class="row"><div><h1>💬 {{target.name}}</h1><p class="muted">{{target.specialization or 'Physiotherapist'}}{% if target.city %} · {{target.city}}{% endif %}</p></div><a class="btn ghost" href="{{url_for('profile', user_id=target.id)}}">View Profile</a></div>
-<div class="card" style="max-height:520px;overflow:auto">
-{% for m in thread %}<div style="margin:12px 0;text-align:{{'right' if m.sender_id == current_user.id else 'left'}}"><div style="display:inline-block;max-width:80%;padding:12px 15px;border-radius:14px;background:{{'#eaf4ff' if m.sender_id == current_user.id else '#f1f1f1'}}"><div>{{m.body}}</div><small class="muted">{{m.created_at.replace('T',' ')}}</small>{% if m.sender_id != current_user.id %}<form method="post" action="{{url_for('submit_content_report',content_type='message',content_id=m.id)}}"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><select name="reason" required><option value="">Report reason</option><option value="spam">Spam</option><option value="harassment">Harassment</option><option value="misinformation">Misinformation</option><option value="inappropriate">Inappropriate content</option><option value="impersonation">Impersonation</option><option value="other">Other</option></select><input name="details" maxlength="1000" placeholder="Optional details"><button class="btn ghost">Report message</button></form>{% endif %}</div></div>{% endfor %}
+{% extends "base.html" %}
+{% import "_ui.html" as ui %}
+{% block title %}Message {{ target.name }} · Indian Physios{% endblock %}
+{% block content %}
+<div class="ux-page ux-page-narrow">
+
+<div class="ux-chat">
+    <header class="ux-chat-head">
+        <a class="ux-back" href="{{ url_for('messages') }}" aria-label="Back to messages">←</a>
+        <a class="ux-person" href="{{ url_for('profile', user_id=target.id) }}">
+            {{ ui.avatar(target.id, target.name, target.photo, "md") }}
+            <span class="ux-person-text">
+                <strong>{{ target.name }}</strong>
+                <span class="ux-meta">{{ target.specialization or 'Physiotherapist' }}{% if target.city %} · {{ target.city }}{% endif %}</span>
+            </span>
+        </a>
+        <a class="btn ghost small" href="{{ url_for('profile', user_id=target.id) }}">Profile</a>
+    </header>
+
+    <div class="ux-chat-body" id="ux-chat-body">
+        {% for m in thread %}
+        {% set mine = m.sender_id == current_user.id %}
+        {% set day = m.created_at|nicedate %}
+        {% if loop.first or (loop.previtem.created_at|nicedate) != day %}<div class="ux-chat-day">{{ day }}</div>{% endif %}
+        <div class="ux-bubble-row{% if mine %} mine{% endif %}">
+            <div class="ux-bubble">
+                <div class="ux-bubble-text">{{ m.body }}</div>
+                <div class="ux-bubble-meta">
+                    <time datetime="{{ m.created_at }}">{{ (m.created_at|nicedate(true)).split(', ')[-1] }}</time>
+                    {% if not mine %}{{ ui.report('message', m.id) }}{% endif %}
+                </div>
+            </div>
+        </div>
+        {% else %}
+        <div class="ux-chat-empty">Say hello to {{ target.name }} 👋</div>
+        {% endfor %}
+    </div>
+
+    <form class="ux-chat-compose" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="ux-sr" for="ux-msg">Write a message</label>
+        <textarea id="ux-msg" name="body" rows="1" maxlength="5000" placeholder="Write a message…" required></textarea>
+        <button class="btn" type="submit">Send</button>
+    </form>
 </div>
-<form class="card form" method="post"><input type="hidden" name="csrf_token" value="{{csrf_token}}"><label>Write a private message<textarea name="body" rows="4" maxlength="5000" placeholder="Type your message..." required></textarea></label><button class="btn">Send Message</button></form>
+
+</div>
+<script>
+(function () {
+    var body = document.getElementById("ux-chat-body");
+    if (body) body.scrollTop = body.scrollHeight;
+    var box = document.getElementById("ux-msg");
+    if (!box) return;
+    function grow() { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 160) + "px"; }
+    box.addEventListener("input", grow);
+    // Enter sends, Shift+Enter adds a new line (desktop keyboards only).
+    box.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing && window.matchMedia("(hover: hover)").matches) {
+            e.preventDefault();
+            if (box.value.trim()) box.form.requestSubmit ? box.form.requestSubmit() : box.form.submit();
+        }
+    });
+})();
+</script>
 {% endblock %}
