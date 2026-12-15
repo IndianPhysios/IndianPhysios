@@ -38,16 +38,16 @@ NEW = "2026-12-16T00:00:00"
 
 def add_user(mod, email, name="Test Physio", verified_email=1, verified_physio=0, disabled=0, role="user",
              state="Gujarat", city="Anand", photo=True, website="", qualification="", specialization="",
-             graduation_year=None, experience="", feature_on_home=0, created_at=NEW):
+             graduation_year=None, experience="", feature_on_home=0, created_at=NEW, mpt_year=None, birth_year=None):
     c = mod.db()
     cur = c.execute(
         "INSERT INTO users(name,email,password_hash,state,city,pincode,verified_email,verified_physio,disabled,role,photo,photo_data,photo_mime,website,"
-        "qualification,specialization,graduation_year,experience,feature_on_home,created_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "qualification,specialization,graduation_year,experience,feature_on_home,created_at,mpt_year,birth_year) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (name, email, mod.generate_password_hash("correct horse battery"), state, city, "388001", verified_email,
          verified_physio, disabled, role, "user_x.jpeg" if photo else "", b"\xff\xd8\xff-jpeg" if photo else None,
          "image/jpeg" if photo else "", website, qualification, specialization, graduation_year, experience,
-         feature_on_home, created_at),
+         feature_on_home, created_at, mpt_year, birth_year),
     )
     c.commit()
     uid = cur.lastrowid
@@ -236,7 +236,7 @@ def test_verified_physio_badge_and_ordering(appmod, client):
 def test_register_normalizes_state(appmod, client):
     token = csrf(client)
     client.post("/register", data={"csrf_token": token, "name": "N", "email": "n@example.com", "password": "longenough1",
-                                   "pincode": "388001", "state": "Gujrat", "city": " Himatnagar ", "graduation_year": "2018",
+                                   "pincode": "388001", "state": "Gujrat", "city": " Himatnagar ", "graduation_year": "2018", "birth_year": "1994",
                                    "photo": (io.BytesIO(b"\xff\xd8\xff-jpeg"), "me.jpg")},
                 content_type="multipart/form-data")
     c = appmod.db()
@@ -340,7 +340,7 @@ def test_find_physio_location_box_accepts_city_or_pincode(client, appmod):
 
 def _register(client, token, **extra):
     data = {"csrf_token": token, "name": "New Physio", "email": "new@example.com", "password": "longenough1",
-            "pincode": "388001", "city": "Surat", "graduation_year": "2019"}
+            "pincode": "388001", "city": "Surat", "graduation_year": "2019", "birth_year": "1996"}
     data.update(extra)
     return client.post("/register", data=data, content_type="multipart/form-data")
 
@@ -445,3 +445,34 @@ def test_legacy_profiles_featured_with_only_a_photo(client, appmod):
     html = client.get("/").get_data(as_text=True)
     assert "Top Physios" in html and "Old Photo Physio" in html
     assert "Old Optout Physio" not in html and "New Incomplete Physio" not in html
+
+
+def test_register_requires_birth_year(appmod, client):
+    token = csrf(client)
+    client.post("/register", data={"csrf_token": token, "name": "N", "email": "nb@example.com", "password": "longenough1",
+                                   "pincode": "388001", "city": "Surat", "graduation_year": "2018",
+                                   "photo": (io.BytesIO(b"\xff\xd8\xff-jpeg"), "me.jpg")},
+                content_type="multipart/form-data")
+    assert _user_by_email(appmod, "nb@example.com") is None
+
+
+def test_register_saves_mpt_and_birth_year(appmod, client):
+    _register(client, csrf(client), mpt_year="2022", photo=(io.BytesIO(b"\x89PNG-data"), "me.png"))
+    row = _user_by_email(appmod, "new@example.com")
+    assert row["mpt_year"] == 2022 and row["birth_year"] == 1996
+
+
+def test_register_rejects_mpt_before_bpt(appmod, client):
+    _register(client, csrf(client), mpt_year="2015", photo=(io.BytesIO(b"\x89PNG-data"), "me.png"))
+    assert _user_by_email(appmod, "new@example.com") is None
+
+
+def test_cards_show_years_since_passing_and_age(client, appmod):
+    y = appmod.datetime.utcnow().year
+    add_user(appmod, "m@example.com", name="Mpt Person", qualification="MPT", specialization="Ortho", graduation_year=y - 8,
+             mpt_year=y - 5, birth_year=y - 31, feature_on_home=1)
+    add_user(appmod, "b@example.com", name="Bpt Person", qualification="BPT", specialization="Ortho", graduation_year=y - 4,
+             feature_on_home=1)
+    html = client.get("/").get_data(as_text=True)
+    assert "5 yrs since MPT" in html and "Age 31" in html and "4 yrs since BPT" in html
+    assert "experience</span>" not in html and "ranked by years" not in html

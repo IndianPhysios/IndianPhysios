@@ -105,6 +105,8 @@ def init_db():
         """)
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'user'")
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS graduation_year INTEGER")
+        c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS mpt_year INTEGER")
+        c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_year INTEGER")
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS feature_on_home INTEGER NOT NULL DEFAULT 0")
     else:
         c.executescript("""
@@ -124,7 +126,7 @@ def init_db():
         if "role" not in cols:
             c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
 
-        for col, definition in [("bio","TEXT"),("clinic","TEXT"),("experience","TEXT"),("education","TEXT"),("website","TEXT"),("photo","TEXT"),("photo_data","BLOB"),("photo_mime","TEXT"),("pincode","TEXT"),("disabled","INTEGER DEFAULT 0"),("graduation_year","INTEGER"),("feature_on_home","INTEGER NOT NULL DEFAULT 0")]:
+        for col, definition in [("bio","TEXT"),("clinic","TEXT"),("experience","TEXT"),("education","TEXT"),("website","TEXT"),("photo","TEXT"),("photo_data","BLOB"),("photo_mime","TEXT"),("pincode","TEXT"),("disabled","INTEGER DEFAULT 0"),("graduation_year","INTEGER"),("feature_on_home","INTEGER NOT NULL DEFAULT 0"),("mpt_year","INTEGER"),("birth_year","INTEGER")]:
             if col not in cols: c.execute(f"ALTER TABLE users ADD COLUMN {col} {definition}")
         hv_cols = {r["name"] for r in c.execute("PRAGMA table_info(home_visits)").fetchall()}
         if "pincode" not in hv_cols: c.execute("ALTER TABLE home_visits ADD COLUMN pincode TEXT NOT NULL DEFAULT ''")
@@ -236,6 +238,23 @@ def parse_graduation_year(value):
     y=int(v)
     return y if 1960 <= y <= datetime.utcnow().year else None
 
+def parse_birth_year(value):
+    """A birth year for someone aged 18 to 90, or None."""
+    v=(value or "").strip()
+    if not re.fullmatch(r"\d{4}", v): return None
+    y=int(v); this_year=datetime.utcnow().year
+    return y if this_year-90 <= y <= this_year-18 else None
+
+def read_year_fields(form, required_birth_year=False):
+    """Validates graduation_year, mpt_year and birth_year from a form. Returns (values dict, error message or None)."""
+    grad_raw=form.get("graduation_year","").strip(); mpt_raw=form.get("mpt_year","").strip(); birth_raw=form.get("birth_year","").strip()
+    grad=parse_graduation_year(grad_raw); mpt=parse_graduation_year(mpt_raw); birth=parse_birth_year(birth_raw)
+    if grad_raw and grad is None: return None, "Please enter a valid BPT passing year, for example 2018."
+    if mpt_raw and mpt is None: return None, "Please enter a valid MPT passing year, for example 2021."
+    if mpt and grad and mpt < grad: return None, "Your MPT passing year can't be before your BPT passing year."
+    if (birth_raw or required_birth_year) and birth is None: return None, "Please enter your birth year, for example 1992."
+    return {"graduation_year":grad,"mpt_year":mpt,"birth_year":birth}, None
+
 def degree_rank(qualification):
     """2 = MPT (master's), 1 = BPT, 0 = anything else. Used to order Top Physios."""
     q=re.sub(r"[\s.]", "", (qualification or "")).upper()
@@ -258,7 +277,7 @@ def featured_missing(user):
     if not (user["photo"] or "").strip(): missing.append("a profile photo")
     if not (user["specialization"] or "").strip(): missing.append("your specialization")
     if not (user["city"] or "").strip(): missing.append("your city")
-    if years_after_graduation(user) is None: missing.append("your graduation year (for experience)")
+    if years_after_graduation(user) is None: missing.append("the year you passed BPT")
     return missing
 
 TOP_PHYSIOS_LIMIT = 12
@@ -436,7 +455,7 @@ def verification_link(token):
 def home():
     c=db(); counts={k:c.execute(f"SELECT COUNT(*) AS n FROM {t}").fetchone()["n"] for k,t in [("physios","users"),("jobs","jobs"),("events","events"),("home_visits","home_visits")]}
     # Top Physios: only physios who opted in (feature_on_home) and have a complete profile. Staff accounts are never listed.
-    rows=c.execute("""SELECT users.id,users.name,users.qualification,users.specialization,users.experience,users.graduation_year,
+    rows=c.execute("""SELECT users.id,users.name,users.qualification,users.specialization,users.experience,users.graduation_year,users.mpt_year,users.birth_year,
         users.city,users.state,users.verified_physio,users.photo,users.created_at FROM users
         LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id
         WHERE COALESCE(cm.status,'visible')='visible' AND users.verified_email=1 AND users.disabled=0
@@ -447,6 +466,12 @@ def home():
         if not is_legacy_profile(r) and featured_missing(r): continue
         p=dict(r); p["degree_rank"]=degree_rank(r["qualification"]); p["years"]=years_after_graduation(r)
         p["degree"]={2:"MPT",1:"BPT"}.get(p["degree_rank"], clean_text(r["qualification"],20))
+        this_year=datetime.utcnow().year
+        # Card label: years since MPT for MPT physios who gave their MPT year, otherwise years since BPT.
+        p["passed_label"]=None
+        if p["degree_rank"]==2 and r["mpt_year"]: p["passed_label"]=f"{max(0,this_year-int(r['mpt_year']))} yrs since MPT"
+        elif r["graduation_year"]: p["passed_label"]=f"{max(0,this_year-int(r['graduation_year']))} yrs since BPT"
+        p["age"]=this_year-int(r["birth_year"]) if r["birth_year"] else None
         eligible.append(p)
     # Rotate: when more physios qualify than fit, pick a fresh random set on every visit so everyone gets exposure.
     if len(eligible)>TOP_PHYSIOS_LIMIT: eligible=random.sample(eligible,TOP_PHYSIOS_LIMIT)
@@ -471,12 +496,12 @@ def register():
         if not name or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email) or len(password)<10 or not valid_pincode(pincode): flash("Please provide a valid email, a password of at least 10 characters, and a valid 6-digit PIN code.","error"); return redirect(url_for("register"))
         photo_data,photo_mime,photo_ext,photo_error=read_photo_upload(request.files.get("photo"))
         if photo_error or not photo_data: flash(photo_error or "A profile photo is required to join.","error"); return redirect(url_for("register"))
-        grad_raw=request.form.get("graduation_year","").strip(); graduation_year=parse_graduation_year(grad_raw)
-        if graduation_year is None: flash("Please enter the year you graduated (BPT), for example 2018.","error"); return redirect(url_for("register"))
+        years,year_error=read_year_fields(request.form, required_birth_year=True)
+        if year_error or years["graduation_year"] is None: flash(year_error or "Please enter the year you passed BPT, for example 2018.","error"); return redirect(url_for("register"))
         feature_on_home=1 if request.form.get("feature_on_home") else 0
         c=db()
         try:
-            cur=c.execute("INSERT INTO users (name,email,password_hash,phone,qualification,specialization,state,city,pincode,graduation_year,feature_on_home,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",(name,email,generate_password_hash(password,method="pbkdf2:sha256:600000"),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,graduation_year,feature_on_home,now()))
+            cur=c.execute("INSERT INTO users (name,email,password_hash,phone,qualification,specialization,state,city,pincode,graduation_year,mpt_year,birth_year,feature_on_home,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(name,email,generate_password_hash(password,method="pbkdf2:sha256:600000"),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,now()))
             uid=cur.lastrowid
             c.execute("UPDATE users SET photo=?,photo_data=?,photo_mime=? WHERE id=?",(f"user_{uid}_{secrets.token_hex(8)}.{photo_ext}",photo_data,photo_mime,uid))
             token=make_token(); expires=(datetime.utcnow()+timedelta(hours=24)).isoformat(); c.execute("INSERT INTO verification_tokens(user_id,token,expires_at) VALUES(?,?,?)",(uid,token,expires)); c.commit()
@@ -657,10 +682,10 @@ def edit_profile():
         data,mime,ext,photo_error=read_photo_upload(request.files.get("photo"))
         if photo_error: flash(photo_error,"error"); return redirect(url_for("edit_profile"))
         if data: photo=f"user_{u['id']}_{secrets.token_hex(8)}.{ext}"; photo_data=data; photo_mime=mime
-        grad_raw=request.form.get("graduation_year","").strip(); graduation_year=parse_graduation_year(grad_raw)
-        if grad_raw and graduation_year is None: flash("Please enter a valid graduation year, for example 2018.","error"); return redirect(url_for("edit_profile"))
+        years,year_error=read_year_fields(request.form)
+        if year_error: flash(year_error,"error"); return redirect(url_for("edit_profile"))
         feature_on_home=1 if request.form.get("feature_on_home") else 0
-        c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=?,photo_mime=?,graduation_year=?,feature_on_home=? WHERE id=?",(clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,graduation_year,feature_on_home,u["id"])); c.commit(); c.close(); flash("Profile updated successfully.","success"); return redirect(url_for("profile",user_id=u["id"]))
+        c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=?,photo_mime=?,graduation_year=?,mpt_year=?,birth_year=?,feature_on_home=? WHERE id=?",(clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,u["id"])); c.commit(); c.close(); flash("Profile updated successfully.","success"); return redirect(url_for("profile",user_id=u["id"]))
     return render_template("edit_profile.html",user=u,feature_missing=[] if is_legacy_profile(u) else featured_missing(u))
 
 @app.route("/media/profile/<int:user_id>")
