@@ -476,3 +476,10 @@ def test_cards_show_years_since_passing_and_age(client, appmod):
     html = client.get("/").get_data(as_text=True)
     assert "5 yrs since MPT" in html and "Age 31" in html and "4 yrs since BPT" in html
     assert "experience</span>" not in html and "ranked by years" not in html
+
+
+def test_find_physio_has_photo_hero_and_indian_examples(client):
+    html = client.get("/find-physio").get_data(as_text=True)
+    assert "images/find-hero.jpg" in html
+    assert "e.g. Gujarat" in html and "e.g. Ahmedabad" in html and "e.g. 380001" in html
+    assert "Iowa" not in html and "Cedar Rapids" not in html and "52402" not in html
