@@ -3265,3 +3265,20 @@ h1 .ux-verified-lg, h2 .ux-verified-lg { font-size: 15px; margin-left: 6px; }
     .ux-city-filters .ux-filter:first-child, .ux-city-filters .ux-filter-actions { grid-column: 1 / -1; }
     .ux-city-join-actions, .ux-city-join-actions .btn { width: 100%; text-align: center; }
 }
+/* ===== JOB BOARD (Dec 2026): salary, contact details and Apply ===== */
+.ux-optional { font-weight: 500; color: #8a94a6; }
+.ux-form select { display: block; width: 100%; margin-top: 6px; }
+.ux-job .ux-card-foot form { margin: 0; }
+.ux-apply { position: relative; margin-left: auto; }
+.ux-apply > summary { list-style: none; cursor: pointer; }
+.ux-apply > summary::-webkit-details-marker { display: none; }
+.ux-apply-box { position: absolute; right: 0; bottom: calc(100% + 8px); z-index: 15; width: 290px; display: flex; flex-direction: column; gap: 10px; padding: 16px; background: #fff; border: 1px solid var(--ux-line); border-radius: 14px; box-shadow: 0 16px 36px rgba(16, 24, 40, .14); animation: ux-pop .14s ease-out; }
+.ux-apply-title { margin: 0; font-weight: 800; color: var(--ux-ink, #101828); }
+.ux-apply-line { display: block; padding: 9px 12px; border-radius: 10px; background: #f6f8fb; color: #253044; font-weight: 600; text-decoration: none; word-break: break-all; }
+.ux-apply-line:hover { background: var(--ux-blue-soft, #eaf2ff); color: var(--ux-blue, #175cd3); }
+.ux-apply .ux-hint { margin: 0; }
+@media (max-width: 640px) {
+    .ux-apply { margin-left: 0; width: 100%; }
+    .ux-apply > summary { display: block; text-align: center; }
+    .ux-apply-box { position: static; width: auto; margin-top: 10px; box-shadow: none; }
+}

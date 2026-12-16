@@ -23,7 +23,7 @@ def appmod(tmp_path, monkeypatch):
     mod.app.config["TESTING"] = True
     mod._rate.clear()
     sent = []
-    monkeypatch.setattr(mod, "send_email", lambda to, subject, body: sent.append((to, subject, body)) or True)
+    monkeypatch.setattr(mod, "send_email", lambda to, subject, body, **kw: sent.append((to, subject, body)) or True)
     mod.sent_emails = sent
     return mod
 
@@ -1040,3 +1040,174 @@ def test_public_urls_use_https_in_production(client, appmod, monkeypatch):
     html = client.get("/physiotherapist-in-surat").get_data(as_text=True)
     assert '<link rel="canonical" href="https://localhost/physiotherapist-in-surat">' in html
     assert "<loc>https://localhost/physiotherapist-in-surat</loc>" in client.get("/sitemap.xml").get_data(as_text=True)
+# --- Weekly email digest ---------------------------------------------------
+
+def capture_html_emails(appmod, monkeypatch):
+    sent = []
+    monkeypatch.setattr(appmod, "send_email", lambda to, subject, body, html=None, headers=None: sent.append(
+        {"to": to, "subject": subject, "body": body, "html": html, "headers": headers}) or True)
+    monkeypatch.setattr(appmod.time, "sleep", lambda s: None)
+    return sent
+
+
+def add_job(mod, uid, title="Sports Physio", created_at=NEW):
+    c = mod.db()
+    c.execute("INSERT INTO jobs(user_id,title,organization,city,description,created_at) VALUES(?,?,?,?,?,?)",
+              (uid, title, "Demo Rehab Clinic", "Ahmedabad", "Full time", created_at))
+    c.commit(); c.close()
+
+
+def test_digest_goes_to_verified_subscribed_members_once_a_week(appmod, monkeypatch):
+    sent = capture_html_emails(appmod, monkeypatch)
+    a = add_user(appmod, "a@example.com", name="Asha Shah", city="Ahmedabad")
+    add_user(appmod, "unverified@example.com", verified_email=0)
+    add_user(appmod, "disabled@example.com", disabled=1)
+    off = add_user(appmod, "off@example.com")
+    c = appmod.db(); c.execute("UPDATE users SET email_digest=0 WHERE id=?", (off,)); c.commit(); c.close()
+    add_job(appmod, a)
+    add_job(appmod, a, title="Old job", created_at="2026-01-01T00:00:00")
+
+    result = appmod.send_weekly_digest()
+    assert result["sent"] == 1 and [m["to"] for m in sent] == ["a@example.com"]
+    mail = sent[0]
+    assert "1 new job" in mail["subject"]
+    assert "Sports Physio" in mail["html"] and "Old job" not in mail["html"]
+    assert "Hi Asha" in mail["html"] and "/email/unsubscribe/" in mail["html"]
+    assert "List-Unsubscribe" in mail["headers"]
+    # New members are counted and grouped by city, never named.
+    assert "Ahmedabad" in mail["html"] and "Asha Shah" not in mail["html"]
+
+    # A second run in the same week sends nothing.
+    assert appmod.send_weekly_digest()["sent"] == 0
+    assert len(sent) == 1
+
+
+def test_digest_dry_run_and_test_send_do_not_mark_members(appmod, monkeypatch):
+    sent = capture_html_emails(appmod, monkeypatch)
+    add_user(appmod, "a@example.com")
+    assert appmod.send_weekly_digest(dry_run=True)["recipients"] == 1 and sent == []
+    appmod.send_weekly_digest(only_email="A@example.com")
+    assert len(sent) == 1
+    appmod.send_weekly_digest()
+    assert len(sent) == 2
+
+
+def test_unsubscribe_link_turns_digest_off_and_back_on(appmod, client, monkeypatch):
+    uid = add_user(appmod, "a@example.com")
+    token = appmod.digest_unsubscribe_token(uid)
+    page = client.get(f"/email/unsubscribe/{token}")
+    assert page.status_code == 200 and "Unsubscribe from the weekly digest" in page.get_data(as_text=True)
+    assert "a@example.com" not in page.get_data(as_text=True)
+    t = csrf(client)
+    client.post(f"/email/unsubscribe/{token}", data={"csrf_token": t, "action": "off"})
+    c = appmod.db(); assert c.execute("SELECT email_digest FROM users WHERE id=?", (uid,)).fetchone()[0] == 0; c.close()
+    client.post(f"/email/unsubscribe/{token}", data={"csrf_token": t, "action": "on"})
+    c = appmod.db(); assert c.execute("SELECT email_digest FROM users WHERE id=?", (uid,)).fetchone()[0] == 1; c.close()
+    # Mail apps' one-click unsubscribe has no browser session.
+    fresh = appmod.app.test_client()
+    assert fresh.post(f"/email/unsubscribe/{token}", data={"List-Unsubscribe": "One-Click"}).status_code == 200
+    c = appmod.db(); assert c.execute("SELECT email_digest FROM users WHERE id=?", (uid,)).fetchone()[0] == 0; c.close()
+    assert client.get("/email/unsubscribe/not-a-real-token").status_code == 404
+
+
+def test_edit_profile_can_turn_digest_off(appmod, client):
+    uid = add_user(appmod, "a@example.com")
+    t = login_as(client, uid)
+    client.post("/profile/edit", data={"csrf_token": t, "name": "A", "pincode": "380001"})
+    c = appmod.db(); assert c.execute("SELECT email_digest FROM users WHERE id=?", (uid,)).fetchone()[0] == 0; c.close()
+    client.post("/profile/edit", data={"csrf_token": t, "name": "A", "pincode": "380001", "email_digest": "1"})
+    c = appmod.db(); assert c.execute("SELECT email_digest FROM users WHERE id=?", (uid,)).fetchone()[0] == 1; c.close()
+
+
+def test_cron_endpoint_needs_the_secret(appmod, client, monkeypatch):
+    sent = capture_html_emails(appmod, monkeypatch)
+    add_user(appmod, "a@example.com")
+    assert client.post("/cron/weekly-digest").status_code == 404  # off until CRON_SECRET is set
+    monkeypatch.setenv("CRON_SECRET", "s3cret-value")
+    assert client.post("/cron/weekly-digest").status_code == 403
+    assert client.post("/cron/weekly-digest", headers={"Authorization": "Bearer wrong"}).status_code == 403
+    r = client.post("/cron/weekly-digest?dry_run=1", headers={"Authorization": "Bearer s3cret-value"})
+    assert r.status_code == 200 and r.get_json()["recipients"] == 1 and sent == []
+    r = client.post("/cron/weekly-digest?wait=1", headers={"Authorization": "Bearer s3cret-value"})
+    assert r.get_json()["sent"] == 1 and len(sent) == 1
+
+
+def test_cli_command_dry_run(appmod):
+    add_user(appmod, "a@example.com")
+    out = appmod.app.test_cli_runner().invoke(args=["send-weekly-digest", "--dry-run"])
+    assert out.exit_code == 0 and '"recipients": 1' in out.output
+
+
+def test_admin_digest_preview_is_staff_only(appmod, client):
+    uid = add_user(appmod, "a@example.com")
+    login_as(client, uid)
+    assert client.get("/admin/digest-preview").status_code == 403
+    owner = add_user(appmod, "owner@example.com", name="Nij Patel")
+    login_as(client, owner)
+    r = client.get("/admin/digest-preview")
+    assert r.status_code == 200 and "Hi Nij" in r.get_data(as_text=True)
+# --- Job board --------------------------------------------------------------
+
+def _post_job(client, **overrides):
+    data = {"csrf_token": csrf(client), "title": "Sports Physiotherapist", "organization": "Move Well Clinic",
+            "city": "Ahmedabad", "state": "Gujarat", "description": "Full time, 2 years experience.",
+            "salary": "₹25,000 – ₹35,000 per month", "contact_phone": "98765 43210", "contact_email": "hr@movewell.in"}
+    data.update(overrides)
+    return client.post("/jobs", data=data, follow_redirects=True)
+
+
+def test_post_job_with_salary_and_contact(appmod, client):
+    a = add_user(appmod, "a@example.com", name="Dr. Asha Rao")
+    b = add_user(appmod, "b@example.com", name="Dr. Bina Shah")
+    login_as(client, a)
+    html = _post_job(client).get_data(as_text=True)
+    assert "Job posted" in html
+    row = appmod.db().execute("SELECT * FROM jobs").fetchone()
+    assert (row["state"], row["salary"], row["contact_phone"], row["contact_email"]) == \
+        ("Gujarat", "₹25,000 – ₹35,000 per month", "98765 43210", "hr@movewell.in")
+    assert "Remove job" in html and "Apply / Contact" not in html  # the poster sees their own controls
+    client.get("/logout")
+    login_as(client, b)
+    html = client.get("/jobs").get_data(as_text=True)
+    assert "Sports Physiotherapist" in html and "Ahmedabad, Gujarat" in html and "₹25,000 – ₹35,000 per month" in html
+    assert "Posted 16 Dec 2026" in html or "Posted " in html
+    assert "Apply / Contact" in html and "https://wa.me/919876543210?text=" in html
+    assert "mailto:hr@movewell.in" in html and "tel:9876543210" in html
+    assert "Remove job" not in html
+    assert "Sports Physiotherapist" in client.get("/jobs?q=Gujarat").get_data(as_text=True)
+
+
+def test_post_job_needs_contact_and_state(appmod, client):
+    a = add_user(appmod, "a@example.com")
+    login_as(client, a)
+    assert "phone number or email" in _post_job(client, contact_phone="", contact_email="").get_data(as_text=True)
+    assert "choose the state" in _post_job(client, state="Nowhere").get_data(as_text=True)
+    assert "valid phone number" in _post_job(client, contact_phone="12").get_data(as_text=True)
+    assert appmod.db().execute("SELECT COUNT(*) AS n FROM jobs").fetchone()["n"] == 0
+    _post_job(client, contact_email="", salary="")  # phone only, no salary: fine
+    assert appmod.db().execute("SELECT COUNT(*) AS n FROM jobs").fetchone()["n"] == 1
+
+
+def test_old_jobs_without_contact_still_render(appmod, client):
+    a = add_user(appmod, "a@example.com")
+    b = add_user(appmod, "b@example.com")
+    _seed_content(appmod, a, b)  # inserts a job with only the original columns
+    login_as(client, a)
+    html = client.get("/jobs").get_data(as_text=True)
+    assert "Senior Physio" in html and "Contact poster" in html and "Apply / Contact" not in html
+
+
+def test_only_poster_can_remove_job(appmod, client):
+    a = add_user(appmod, "a@example.com")
+    b = add_user(appmod, "b@example.com")
+    login_as(client, a)
+    _post_job(client)
+    job_id = appmod.db().execute("SELECT id FROM jobs").fetchone()["id"]
+    client.get("/logout")
+    login_as(client, b)
+    html = client.post(f"/jobs/{job_id}/delete", data={"csrf_token": csrf(client)}, follow_redirects=True).get_data(as_text=True)
+    assert "only remove jobs you posted" in html
+    client.get("/logout")
+    login_as(client, a)
+    client.post(f"/jobs/{job_id}/delete", data={"csrf_token": csrf(client)}, follow_redirects=True)
+    assert appmod.db().execute("SELECT COUNT(*) AS n FROM jobs").fetchone()["n"] == 0
