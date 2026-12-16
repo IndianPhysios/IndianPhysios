@@ -1,4 +1,4 @@
-import os, re, random, secrets, sqlite3, smtplib, json, time, threading, urllib.request, urllib.error
+import os, re, random, secrets, socket, sqlite3, smtplib, json, time, threading, urllib.request, urllib.error
 import click
 from dotenv import load_dotenv
 
@@ -53,6 +53,79 @@ except ImportError:
     ConnectionPool = None
     PoolTimeout = ()
 
+# A query that never gets an answer must not hold its connection forever.
+# Supabase's pooler can keep a connection's network link alive after the database side of it has
+# gone, so TCP keepalives never notice, and the request that sent the query waits for ever. Each
+# such request kept a pooled connection checked out until the pool was empty, and from then on
+# every page waited 10 seconds for a connection and then opened a slow direct one.
+# The watchdog below cuts the network link of any query that takes longer than DB_QUERY_TIMEOUT
+# seconds. The query then fails at once, and the pool replaces the broken connection.
+def _env_seconds(name, default):
+    try: return float(os.environ.get(name, default))
+    except ValueError: return float(default)
+
+DB_QUERY_TIMEOUT = _env_seconds("DB_QUERY_TIMEOUT", "20")
+
+def _cut_connection(conn):
+    """Shut the connection's socket down, so a thread blocked waiting on it gets an error at once."""
+    try:
+        sock = socket.socket(fileno=os.dup(conn.fileno()))
+    except Exception:
+        return  # already closed
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    finally:
+        sock.close()
+
+class _QueryWatchdog:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._calls = {}
+        self._thread = None
+        self.cut = 0
+        self._tick = threading.Event()  # never set; waiting on it is just a sleep
+
+    def run(self, conn, fn, *args):
+        if DB_QUERY_TIMEOUT <= 0:
+            return fn(*args)
+        key = object()
+        with self._lock:
+            self._calls[key] = (time.monotonic() + DB_QUERY_TIMEOUT, conn)
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._watch, name="db-query-watchdog", daemon=True)
+                self._thread.start()
+        try:
+            return fn(*args)
+        finally:
+            with self._lock:
+                self._calls.pop(key, None)
+
+    def _watch(self):
+        while True:
+            self._tick.wait(min(1.0, max(0.05, DB_QUERY_TIMEOUT / 4)))
+            now, cut_any = time.monotonic(), False
+            # Cut while holding the lock, so a query that finishes now can't hand its connection
+            # back to the pool before the cut and have someone else's query broken by it.
+            with self._lock:
+                for key, (deadline, conn) in list(self._calls.items()):
+                    if deadline <= now:
+                        del self._calls[key]
+                        self.cut += 1
+                        cut_any = True
+                        app.logger.error("Database query took over %ss; dropping its connection so it can be replaced.", DB_QUERY_TIMEOUT)
+                        _cut_connection(conn)
+            if cut_any:
+                # Whatever broke this connection has most likely broken the idle ones too: swap
+                # them all for fresh connections now, rather than let each one hang a page.
+                pool = _pg_pool
+                if pool is not None and hasattr(pool, "drain"):
+                    try: pool.drain()
+                    except Exception: app.logger.exception("Could not refresh the database pool")
+
+_query_watchdog = _QueryWatchdog()
+
 class CursorAdapter:
     def __init__(self, cursor, postgres=False):
         self._cursor = cursor
@@ -63,7 +136,8 @@ class CursorAdapter:
     def lastrowid(self):
         if not self.postgres:
             return self._cursor.lastrowid
-        row = self._cursor.connection.execute("SELECT LASTVAL() AS id").fetchone()
+        conn = self._cursor.connection
+        row = _query_watchdog.run(conn, conn.execute, "SELECT LASTVAL() AS id").fetchone()
         return row["id"] if isinstance(row, dict) else row[0]
 
 _READ_PREFIXES = ("SELECT", "WITH")
@@ -74,35 +148,63 @@ class DBAdapter:
         self.closed = False
     def _sql(self, sql):
         return sql.replace("?", "%s") if self.postgres else sql
+    def _pg(self, sql, params=()):
+        # Every PostgreSQL round trip goes through the watchdog, so none can hang for ever.
+        return _query_watchdog.run(self.conn, self.conn.execute, sql, params)
     def _begin_for_write(self, sql):
         # Pooled connections run reads on their own (no BEGIN/ROLLBACK round trips to the far-away
         # database). A write opens a real transaction that lasts until commit() or rollback(),
         # exactly as before.
         if self.pool is not None and not sql.lstrip().upper().startswith(_READ_PREFIXES):
             if self.conn.info.transaction_status == psycopg.pq.TransactionStatus.IDLE:
-                self.conn.execute("BEGIN")
+                self._pg("BEGIN")
     def execute(self, sql, params=()):
         self._begin_for_write(sql)
-        return CursorAdapter(self.conn.execute(self._sql(sql), params), self.postgres)
+        if self.postgres:
+            # A read outside a transaction is safe to repeat. If its pooled connection turned out
+            # to be dead, send it once more on a fresh connection instead of failing the page.
+            repeatable = (self.pool is not None and sql.lstrip().upper().startswith(_READ_PREFIXES)
+                          and not self._in_transaction())
+            try:
+                return CursorAdapter(self._pg(self._sql(sql), params), True)
+            except psycopg.OperationalError:
+                if not repeatable or not self._swap_broken_connection():
+                    raise
+                return CursorAdapter(self._pg(self._sql(sql), params), True)
+        return CursorAdapter(self.conn.execute(sql, params), False)
+    def _swap_broken_connection(self):
+        if not self.conn.broken and self.conn.pgconn.status == psycopg.pq.ConnStatus.OK:
+            return False  # an ordinary error on a working connection: don't repeat it
+        try: self.pool.putconn(self.conn)  # the pool throws a broken connection away and opens a new one
+        except Exception: pass
+        try:
+            self.conn = self.pool.getconn()
+        except PoolTimeout:
+            self.conn, self.pool = _direct_connection(), None
+        return True
     def executescript(self, script):
         if self.postgres:
             for statement in [s.strip() for s in script.split(";") if s.strip()]:
                 self._begin_for_write(statement)
-                self.conn.execute(statement)
+                self._pg(statement)
         else:
             self.conn.executescript(script)
     def _in_transaction(self):
         return self.conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
     def commit(self):
         if self.pool is not None:
-            if self._in_transaction(): self.conn.execute("COMMIT")
+            if self._in_transaction(): self._pg("COMMIT")
+        elif self.postgres:
+            _query_watchdog.run(self.conn, self.conn.commit)
         else:
             self.conn.commit()
         try: g.pop("_current_user", None)  # a write may have changed the signed-in user
         except RuntimeError: pass
     def rollback(self):
         if self.pool is not None:
-            if self._in_transaction(): self.conn.execute("ROLLBACK")
+            if self._in_transaction(): self._pg("ROLLBACK")
+        elif self.postgres:
+            _query_watchdog.run(self.conn, self.conn.rollback)
         else:
             self.conn.rollback()
     def close(self):
@@ -113,9 +215,12 @@ class DBAdapter:
             try: self.rollback()
             except Exception: pass
             _last_used[id(self.conn)] = time.monotonic()
+            # A connection that broke (for example one the watchdog cut) is thrown away by the
+            # pool and replaced; a working one is reused.
             self.pool.putconn(self.conn)
         else:
-            self.conn.close()
+            try: self.conn.close()
+            except Exception: pass
 
 
 # The database (Supabase, Mumbai) is far from the web server (Render, Virginia): each round trip
@@ -128,7 +233,7 @@ def _check_connection(conn):
     # Skip the health-check round trip for a connection that was used in the last 30 seconds.
     if time.monotonic() - _last_used.get(id(conn), 0) < 30:
         return
-    ConnectionPool.check_connection(conn)
+    _query_watchdog.run(conn, ConnectionPool.check_connection, conn)
 
 def _configure_connection(conn):
     conn.autocommit = True
@@ -154,12 +259,16 @@ def _postgres_pool():
     if _pg_pool is None:
         _pg_pool = ConnectionPool(
             _postgres_url(),
-            min_size=int(os.environ.get("DB_POOL_MIN", "2")),
-            max_size=int(os.environ.get("DB_POOL_MAX", "10")),
-            # Recycle connections often, so none sits idle long enough to be silently dropped.
-            max_idle=120,
-            max_lifetime=900,
-            timeout=float(os.environ.get("DB_POOL_TIMEOUT", "10")),
+            # Opening a connection to Mumbai takes over a second, and the pool opens them one at a
+            # time, so keep a few warm. A page can hold two connections at once (for example the
+            # page and its header badges), so with 8 threads up to 16 can be in use together.
+            min_size=int(os.environ.get("DB_POOL_MIN", "4")),
+            max_size=int(os.environ.get("DB_POOL_MAX", "16")),
+            # Keepalives and the query watchdog catch dead connections, so idle ones can stay
+            # open for a while instead of being closed and slowly reopened after every quiet spell.
+            max_idle=600,
+            max_lifetime=1800,
+            timeout=_env_seconds("DB_POOL_TIMEOUT", "5"),
             num_workers=3,
             # prepare_threshold=None: Supabase's transaction pooler does not support prepared statements.
             kwargs={"row_factory": dict_row, "prepare_threshold": None, **_PG_CONNECT_KWARGS},
@@ -2297,14 +2406,16 @@ def send_weekly_digest(dry_run=False, only_email=None, limit=None):
         stats = digest_week_stats()
         cutoff = (datetime.utcnow() - DIGEST_RESEND_GAP).isoformat(timespec="seconds")
         c = db()
-        if only_email:
-            rows = c.execute("SELECT id,name,email FROM users WHERE LOWER(email)=?", (only_email.strip().lower(),)).fetchall()
-        else:
-            rows = c.execute(
-                "SELECT id,name,email FROM users WHERE verified_email=1 AND COALESCE(disabled,0)=0 "
-                "AND COALESCE(email_digest,1)=1 AND (digest_sent_at IS NULL OR digest_sent_at<?) ORDER BY id",
-                (cutoff,)).fetchall()
-        c.close()
+        try:
+            if only_email:
+                rows = c.execute("SELECT id,name,email FROM users WHERE LOWER(email)=?", (only_email.strip().lower(),)).fetchall()
+            else:
+                rows = c.execute(
+                    "SELECT id,name,email FROM users WHERE verified_email=1 AND COALESCE(disabled,0)=0 "
+                    "AND COALESCE(email_digest,1)=1 AND (digest_sent_at IS NULL OR digest_sent_at<?) ORDER BY id",
+                    (cutoff,)).fetchall()
+        finally:
+            c.close()  # this runs in a background thread, where nothing else would return the connection
         rows = [dict(r) for r in rows]
         cap = limit or digest_max_per_run()
         batch, left_over = rows[:cap], max(0, len(rows) - cap)
@@ -2323,7 +2434,9 @@ def send_weekly_digest(dry_run=False, only_email=None, limit=None):
                 continue
             summary["sent"] += 1
             if not only_email:
-                c = db(); c.execute("UPDATE users SET digest_sent_at=? WHERE id=?", (now(), user["id"])); c.commit(); c.close()
+                c = db()
+                try: c.execute("UPDATE users SET digest_sent_at=? WHERE id=?", (now(), user["id"])); c.commit()
+                finally: c.close()
             time.sleep(0.2)  # stay well under Brevo's rate limits
         app.logger.warning("Weekly digest: %s", summary)
         return summary
