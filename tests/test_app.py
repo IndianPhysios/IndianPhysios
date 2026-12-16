@@ -1263,3 +1263,53 @@ def test_home_top_physios_use_card_photos_with_fallback(appmod, client):
     html = client.get("/").get_data(as_text=True)
     assert f"/media/profile/{uid}?size=card" in html
     assert 'data-initials=' in html and "photo-fallback" in html
+
+
+def test_query_watchdog_frees_a_connection_stuck_waiting(appmod, monkeypatch):
+    # A query whose answer never comes must not hold its connection (and the page) for ever.
+    import socket, time
+    monkeypatch.setattr(appmod, "DB_QUERY_TIMEOUT", 0.3)
+    ours, theirs = socket.socketpair()
+
+    class StuckConn:
+        def fileno(self): return ours.fileno()
+
+    started = time.monotonic()
+    data = appmod._QueryWatchdog().run(StuckConn(), ours.recv, 10)  # blocks: nothing is ever sent
+    assert data == b""  # the watchdog shut the socket, so the wait ended
+    assert time.monotonic() - started < 5
+    ours.close(); theirs.close()
+
+
+def test_read_on_a_dead_pooled_connection_is_retried_on_a_fresh_one(appmod):
+    psycopg = appmod.psycopg
+    if psycopg is None:
+        pytest.skip("psycopg not installed")
+    IDLE = psycopg.pq.TransactionStatus.IDLE
+
+    class Result:
+        def fetchone(self): return {"n": 1}
+
+    class Conn:
+        def __init__(self, dead):
+            self.dead, self.broken = dead, dead
+            self.info = type("Info", (), {"transaction_status": IDLE})()
+            self.pgconn = type("PG", (), {"status": psycopg.pq.ConnStatus.BAD if dead else psycopg.pq.ConnStatus.OK})()
+        def execute(self, sql, params=()):
+            if self.dead: raise psycopg.OperationalError("server closed the connection unexpectedly")
+            return Result()
+
+    class Pool:
+        def __init__(self): self.returned = []
+        def putconn(self, conn): self.returned.append(conn)
+        def getconn(self): return Conn(dead=False)
+
+    pool, dead = Pool(), Conn(dead=True)
+    adapter = appmod.DBAdapter(dead, True, pool)
+    assert adapter.execute("SELECT 1 AS n").fetchone() == {"n": 1}
+    assert pool.returned == [dead]  # the dead connection went back for the pool to replace
+
+    # Writes are never repeated: the caller sees the error.
+    adapter = appmod.DBAdapter(Conn(dead=True), True, Pool())
+    with pytest.raises(psycopg.OperationalError):
+        adapter.execute("UPDATE users SET name='x' WHERE id=1")
