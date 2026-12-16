@@ -78,7 +78,7 @@
             <div class="tp-track" id="tp-track" tabindex="0" aria-label="Top physiotherapists">
                 {% for p in featured %}
                 <a class="ia-card tp-card" href="{{ url_for('public_physio', user_id=p.id) }}">
-                    <img src="{{ url_for('profile_media', user_id=p.id) }}" alt="{{ p.name }}" loading="lazy">
+                    <img src="{{ url_for('profile_media', user_id=p.id, size='card') }}" alt="{{ p.name }}" data-initials="{{ p.name|initials }}" decoding="async">
                     <div class="ia-card-body">
                         <div class="tp-badges">
                             {% if p.degree %}<span class="tp-degree tp-degree-{{ p.degree_rank }}">{{ p.degree }}</span>{% endif %}
@@ -123,7 +123,7 @@
             <div class="ia-cards">
                 {% for p in fallback %}
                 <a class="ia-card" href="{{ url_for('public_physio', user_id=p.id) }}">
-                    <img src="{{ url_for('profile_media', user_id=p.id) }}" alt="{{ p.name }}">
+                    <img src="{{ url_for('profile_media', user_id=p.id, size='card') }}" alt="{{ p.name }}" data-initials="{{ p.name|initials }}" decoding="async">
                     <div class="ia-card-body">
                         <h3>{{ p.name }} {{ ui.verified(p) }}</h3>
                         <p>{{ [p.specialization, p.city, p.experience] | select | join(' · ') }}</p>

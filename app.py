@@ -1018,17 +1018,62 @@ def edit_profile():
         return redirect(url_for("profile",user_id=u["id"]))
     return render_template("edit_profile.html",user=u,feature_missing=[] if is_legacy_profile(u) else featured_missing(u),verify_missing=verification_missing(u))
 
+# Photo sizes for ?size=. Cards and avatars get a small JPEG instead of the full upload (some uploads are 2 MB),
+# because large photos often failed to finish downloading on phones and showed as broken images.
+PHOTO_SIZES = {"sm": 160, "card": 640}
+_photo_cache = {}
+_photo_cache_lock = threading.Lock()
+PHOTO_CACHE_MAX = 300
+
+def resized_photo(data, max_side):
+    """Return (bytes, mime) for a JPEG no larger than max_side, or None if the image can't be read."""
+    try:
+        from PIL import Image, ImageOps
+        img = Image.open(BytesIO(data))
+        img = ImageOps.exif_transpose(img)
+        if img.mode not in ("RGB", "L"):
+            bg = Image.new("RGB", img.size, (255, 255, 255))
+            bg.paste(img.convert("RGBA"), mask=img.convert("RGBA").split()[-1])
+            img = bg
+        img.thumbnail((max_side, max_side))
+        out = BytesIO(); img.save(out, "JPEG", quality=82, optimize=True, progressive=True)
+        return out.getvalue(), "image/jpeg"
+    except Exception:
+        return None
+
 @app.route("/media/profile/<int:user_id>")
 def profile_media(user_id):
     # Public, because Find a Physio and public profiles are shown to logged-out patients.
     # Photos of unverified, disabled or hidden profiles are only shown to the owner and staff.
-    c=db(); u=c.execute("SELECT photo_data,photo_mime,verified_email,disabled FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
+    size = request.args.get("size", "")
+    max_side = PHOTO_SIZES.get(size)
+    c=db(); u=c.execute("SELECT photo,photo_mime,verified_email,disabled FROM users WHERE id=?",(user_id,)).fetchone()
+    if not u: c.close(); abort(404)
     viewer=current_user()
     privileged = bool(viewer and (viewer["id"] == user_id or viewer["role"] in STAFF_ROLES))
-    if not u: abort(404)
-    if not privileged and (not u["verified_email"] or u["disabled"] or moderation_status("profile", user_id) == "hidden"): abort(404)
-    if not u["photo_data"]: abort(404)
-    return send_file(BytesIO(bytes(u["photo_data"])),mimetype=u["photo_mime"] or "image/jpeg",max_age=86400)
+    if not privileged and (not u["verified_email"] or u["disabled"] or moderation_status("profile", user_id) == "hidden"): c.close(); abort(404)
+    # The stored file name changes on every upload, so it identifies this exact photo.
+    etag = secure_filename(f"{user_id}-{u['photo'] or 'none'}-{size or 'full'}")
+    if request.if_none_match and etag in request.if_none_match: c.close(); return ("", 304, {"ETag": f'"{etag}"'})
+    key = (user_id, u["photo"], size)
+    with _photo_cache_lock: cached = _photo_cache.get(key)
+    if cached:
+        c.close(); data, mime = cached
+    else:
+        row=c.execute("SELECT photo_data FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
+        if not row or not row["photo_data"]: abort(404)
+        data, mime = bytes(row["photo_data"]), u["photo_mime"] or "image/jpeg"
+        if max_side:
+            small = resized_photo(data, max_side)
+            if small and len(small[0]) < len(data): data, mime = small
+            with _photo_cache_lock:
+                if len(_photo_cache) >= PHOTO_CACHE_MAX: _photo_cache.pop(next(iter(_photo_cache)))
+                _photo_cache[key] = (data, mime)
+    resp = send_file(BytesIO(data), mimetype=mime, max_age=86400, etag=False, conditional=False)
+    resp.set_etag(etag)
+    # Owner/staff-only photos must not be stored by shared caches.
+    resp.headers["Cache-Control"] = ("private" if privileged else "public") + ", max-age=86400"
+    return resp
 
 @app.route("/dashboard")
 def dashboard():

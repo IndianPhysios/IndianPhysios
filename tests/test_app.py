@@ -1215,3 +1215,51 @@ def test_only_poster_can_remove_job(appmod, client):
     login_as(client, a)
     client.post(f"/jobs/{job_id}/delete", data={"csrf_token": csrf(client)}, follow_redirects=True)
     assert appmod.db().execute("SELECT COUNT(*) AS n FROM jobs").fetchone()["n"] == 0
+
+
+# --- Small profile photos (broken Top Physios photos on phones, Dec 16 2026) ---
+
+def _big_jpeg():
+    from io import BytesIO
+    from PIL import Image
+    img = Image.effect_noise((2400, 3000), 80).convert("RGB")
+    out = BytesIO(); img.save(out, "JPEG", quality=95); return out.getvalue()
+
+
+def test_card_photo_is_resized_and_cacheable(appmod, client):
+    from io import BytesIO
+    uid = add_user(appmod, "big@example.com")
+    big = _big_jpeg()
+    c = appmod.db(); c.execute("UPDATE users SET photo_data=?, photo_mime='image/jpeg' WHERE id=?", (big, uid)); c.commit(); c.close()
+    full = client.get(f"/media/profile/{uid}")
+    assert full.status_code == 200 and len(full.data) == len(big)
+    card = client.get(f"/media/profile/{uid}?size=card")
+    assert card.status_code == 200 and card.mimetype == "image/jpeg"
+    assert len(card.data) < len(big) / 5
+    from PIL import Image
+    assert max(Image.open(BytesIO(card.data)).size) <= 640
+    assert "public" in card.headers["Cache-Control"] and card.headers.get("ETag")
+    again = client.get(f"/media/profile/{uid}?size=card", headers={"If-None-Match": card.headers["ETag"]})
+    assert again.status_code == 304
+
+
+def test_unreadable_photo_still_served_at_card_size(appmod, client):
+    uid = add_user(appmod, "odd@example.com")  # demo photo bytes are not a real image
+    r = client.get(f"/media/profile/{uid}?size=card")
+    assert r.status_code == 200
+
+
+def test_small_photo_respects_privacy(appmod, client):
+    unverified = add_user(appmod, "u2@example.com", verified_email=0)
+    assert client.get(f"/media/profile/{unverified}?size=card").status_code == 404
+    login_as(client, unverified)
+    r = client.get(f"/media/profile/{unverified}?size=sm")
+    assert r.status_code == 200 and r.headers["Cache-Control"].startswith("private")
+
+
+def test_home_top_physios_use_card_photos_with_fallback(appmod, client):
+    uid = add_user(appmod, "top@example.com")
+    c = appmod.db(); c.execute("UPDATE users SET feature_on_home=1, created_at='2026-09-01T00:00:00' WHERE id=?", (uid,)); c.commit(); c.close()
+    html = client.get("/").get_data(as_text=True)
+    assert f"/media/profile/{uid}?size=card" in html
+    assert 'data-initials=' in html and "photo-fallback" in html

@@ -32,7 +32,7 @@
 
     {% if user.photo %}
         <img
-            src="{{ url_for('profile_media', user_id=user.id) }}"
+            src="{{ url_for('profile_media', user_id=user.id, size='card') }}"
             alt="{{ user.name }}"
             style="width:120px;height:120px;border-radius:50%;object-fit:cover;margin-bottom:20px;"
         >
