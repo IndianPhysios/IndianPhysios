@@ -2,6 +2,7 @@ import importlib
 import io
 import os
 import sys
+import time
 
 import pytest
 
@@ -1313,3 +1314,75 @@ def test_read_on_a_dead_pooled_connection_is_retried_on_a_fresh_one(appmod):
     adapter = appmod.DBAdapter(Conn(dead=True), True, Pool())
     with pytest.raises(psycopg.OperationalError):
         adapter.execute("UPDATE users SET name='x' WHERE id=1")
+
+
+# --- Mobile speed (Dec 16): stuck pool, photo route, static versions, iPhone icons -------------
+
+def test_stuck_pool_is_replaced_after_repeated_timeouts(appmod, monkeypatch):
+    if appmod.ConnectionPool is None or appmod.psycopg is None:
+        pytest.skip("psycopg_pool not installed")
+
+    class StuckPool:
+        closed = False
+        def getconn(self):
+            raise appmod.PoolTimeout("couldn't get a connection after 3.00 sec")
+        def get_stats(self):
+            return {"pool_size": 6, "pool_available": 0}
+        def close(self, timeout=None):
+            self.closed = True
+
+    class FakeConn:
+        def close(self): pass
+
+    stuck = StuckPool()
+    monkeypatch.setattr(appmod, "DATABASE_URL", "postgresql://example/db")
+    monkeypatch.setattr(appmod, "_pg_pool", stuck)
+    monkeypatch.setattr(appmod, "_pool_timeouts", 0)
+    monkeypatch.setattr(appmod, "_postgres_pool", lambda: appmod._pg_pool or StuckPool())
+    monkeypatch.setattr(appmod, "_direct_connection", lambda: FakeConn())
+    with appmod.app.test_request_context("/"):
+        for _ in range(appmod.POOL_RESET_AFTER - 1):
+            appmod.db()
+        assert appmod._pg_pool is stuck  # a couple of busy moments don't throw the pool away
+        appmod.db()
+    assert appmod._pg_pool is None  # the next db() call builds a fresh pool
+    for _ in range(50):
+        if stuck.closed: break
+        time.sleep(0.02)
+    assert stuck.closed
+
+
+def test_public_photo_served_again_without_database_calls(appmod, client, monkeypatch):
+    uid = add_user(appmod, "a@example.com")
+    first = client.get(f"/media/profile/{uid}?size=card")
+    assert first.status_code == 200
+    def no_db():
+        raise AssertionError("photo request should not touch the database")
+    monkeypatch.setattr(appmod, "db", no_db)
+    again = client.get(f"/media/profile/{uid}?size=card")
+    assert again.status_code == 200 and again.data == first.data
+    etag = again.headers["ETag"].strip('"')
+    assert client.get(f"/media/profile/{uid}?size=card", headers={"If-None-Match": f'"{etag}"'}).status_code == 304
+
+
+def test_hidden_profile_photo_stops_at_once_despite_cache(appmod, client):
+    uid = add_user(appmod, "a@example.com")
+    assert client.get(f"/media/profile/{uid}").status_code == 200
+    c = appmod.db()
+    c.execute("INSERT INTO content_moderation(content_type,content_id,status,reason,action_by,updated_at) VALUES(?,?,?,?,?,?)",
+              ("profile", uid, "hidden", "test", 1, NEW))
+    c.commit(); c.close()
+    assert client.get(f"/media/profile/{uid}").status_code == 404
+
+
+def test_static_version_is_content_hash_not_file_time(appmod):
+    with appmod.app.test_request_context("/"):
+        url = appmod.url_for("static", filename="style.css")
+    v = url.split("v=")[1]
+    assert len(v) == 10 and not v.isdigit()
+
+
+def test_iphone_touch_icon_requests_are_served(client):
+    for path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/apple-touch-icon-240x240-precomposed.png"):
+        r = client.get(path)
+        assert r.status_code == 200 and r.mimetype == "image/png"

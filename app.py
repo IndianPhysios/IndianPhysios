@@ -1,4 +1,4 @@
-import os, re, random, secrets, socket, sqlite3, smtplib, json, time, threading, urllib.request, urllib.error
+import os, re, hashlib, random, secrets, socket, sqlite3, smtplib, json, time, threading, urllib.request, urllib.error
 import click
 from dotenv import load_dotenv
 
@@ -200,6 +200,7 @@ class DBAdapter:
             self.conn.commit()
         try: g.pop("_current_user", None)  # a write may have changed the signed-in user
         except RuntimeError: pass
+        _photo_meta.clear()  # ...or a photo, or who may see it (rare, so just forget them all)
     def rollback(self):
         if self.pool is not None:
             if self._in_transaction(): self._pg("ROLLBACK")
@@ -228,6 +229,7 @@ class DBAdapter:
 # open, reuse them, and avoid round trips that do no work.
 _pg_pool = None
 _last_used = {}
+_photo_meta = {}  # see profile_media
 
 def _check_connection(conn):
     # Skip the health-check round trip for a connection that was used in the last 30 seconds.
@@ -268,7 +270,7 @@ def _postgres_pool():
             # open for a while instead of being closed and slowly reopened after every quiet spell.
             max_idle=600,
             max_lifetime=1800,
-            timeout=_env_seconds("DB_POOL_TIMEOUT", "5"),
+            timeout=_env_seconds("DB_POOL_TIMEOUT", "3"),
             num_workers=3,
             # prepare_threshold=None: Supabase's transaction pooler does not support prepared statements.
             kwargs={"row_factory": dict_row, "prepare_threshold": None, **_PG_CONNECT_KWARGS},
@@ -277,6 +279,37 @@ def _postgres_pool():
             open=True,
         )
     return _pg_pool
+
+# Dec 16: twice the pool got stuck for good (no free connections, and it stopped opening new
+# ones), so from then on every database call waited the full pool timeout and then opened a slow
+# direct connection. A page needs several calls, so pages took 5-15 seconds and profile photos
+# often 10+. When the pool keeps timing out like that, throw it away and start a fresh one.
+POOL_RESET_AFTER = int(os.environ.get("DB_POOL_RESET_AFTER", "3"))
+_pool_timeouts = 0
+_pool_health_lock = threading.Lock()
+
+def _note_pool_success(pool):
+    global _pool_timeouts
+    if _pool_timeouts:
+        with _pool_health_lock:
+            if pool is _pg_pool: _pool_timeouts = 0
+
+def _note_pool_timeout(pool):
+    global _pool_timeouts, _pg_pool
+    with _pool_health_lock:
+        if pool is not _pg_pool:
+            return  # already replaced by another request
+        _pool_timeouts += 1
+        if _pool_timeouts < POOL_RESET_AFTER:
+            return
+        _pool_timeouts = 0
+        _pg_pool = None  # the next db() call opens a fresh pool
+    app.logger.error("Database pool stuck after %s timeouts in a row; replacing it with a new pool.", POOL_RESET_AFTER)
+    def close_old():
+        # Connections still checked out from the old pool are closed when they are handed back.
+        try: pool.close(timeout=2)
+        except Exception: app.logger.exception("Could not close the old database pool")
+    threading.Thread(target=close_old, name="db-pool-close", daemon=True).start()
 
 def _direct_connection():
     # A plain connection outside the pool, as the site used before the pool was added.
@@ -297,11 +330,15 @@ def db():
         if ConnectionPool is not None:
             pool = _postgres_pool()
             try:
-                return _track(DBAdapter(pool.getconn(), True, pool))
+                conn = pool.getconn()
             except PoolTimeout:
                 # Never let a drained pool take the whole site down: log what the pool looks like,
                 # then serve this request with its own connection.
                 app.logger.error("Database pool exhausted, using a direct connection. Pool stats: %s", pool.get_stats())
+                _note_pool_timeout(pool)
+            else:
+                _note_pool_success(pool)
+                return _track(DBAdapter(conn, True, pool))
         return _track(DBAdapter(_direct_connection(), True))
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
@@ -642,12 +679,16 @@ _static_versions = {}
 
 @app.url_defaults
 def static_version(endpoint, values):
-    # Add ?v=<file time> to static URLs so browsers can cache them for a year and still get changes at once.
+    # Add ?v=<content hash> to static URLs so browsers can cache them for a year and still get changes at once.
+    # A hash, not the file time: every deploy gives every file a new time, which made phones download
+    # the stylesheet and all the images again after each deploy even when nothing in them changed.
     if endpoint == "static" and "filename" in values and "v" not in values:
         name = values["filename"]
         if name not in _static_versions:
-            try: _static_versions[name] = int(os.path.getmtime(os.path.join(app.static_folder, name)))
-            except OSError: _static_versions[name] = 0
+            try:
+                with open(os.path.join(app.static_folder, name), "rb") as fh:
+                    _static_versions[name] = hashlib.sha1(fh.read()).hexdigest()[:10]
+            except OSError: _static_versions[name] = ""
         if _static_versions[name]: values["v"] = _static_versions[name]
 
 @app.after_request
@@ -1150,28 +1191,63 @@ def resized_photo(data, max_side):
     except Exception:
         return None
 
+# Who may see whose photo, cached briefly so a page full of photo cards doesn't cost several
+# database round trips (about 0.2 s each to Mumbai) per photo. A photo that moderators hide, or
+# a profile that is disabled, stops being served within PHOTO_META_TTL seconds.
+PHOTO_META_TTL = 60
+
+def _photo_meta_for(user_id):
+    now = time.monotonic()
+    with _photo_cache_lock:
+        hit = _photo_meta.get(user_id)
+    if hit and hit[0] > now:
+        return hit[1]
+    c = db()
+    try:
+        u = c.execute("SELECT photo,photo_mime,verified_email,disabled FROM users WHERE id=?", (user_id,)).fetchone()
+        if u:
+            hidden = c.execute("SELECT status FROM content_moderation WHERE content_type=? AND content_id=?",
+                               ("profile", user_id)).fetchone()
+            meta = {"photo": u["photo"], "mime": u["photo_mime"],
+                    "public": bool(u["verified_email"]) and not u["disabled"] and not (hidden and hidden["status"] == "hidden")}
+        else:
+            meta = None
+    finally:
+        c.close()
+    with _photo_cache_lock:
+        if len(_photo_meta) >= PHOTO_CACHE_MAX: _photo_meta.pop(next(iter(_photo_meta)))
+        _photo_meta[user_id] = (now + PHOTO_META_TTL, meta)
+    return meta
+
 @app.route("/media/profile/<int:user_id>")
 def profile_media(user_id):
     # Public, because Find a Physio and public profiles are shown to logged-out patients.
     # Photos of unverified, disabled or hidden profiles are only shown to the owner and staff.
     size = request.args.get("size", "")
     max_side = PHOTO_SIZES.get(size)
-    c=db(); u=c.execute("SELECT photo,photo_mime,verified_email,disabled FROM users WHERE id=?",(user_id,)).fetchone()
-    if not u: c.close(); abort(404)
-    viewer=current_user()
-    privileged = bool(viewer and (viewer["id"] == user_id or viewer["role"] in STAFF_ROLES))
-    if not privileged and (not u["verified_email"] or u["disabled"] or moderation_status("profile", user_id) == "hidden"): c.close(); abort(404)
+    meta = _photo_meta_for(user_id)
+    if not meta: abort(404)
+    privileged = False
+    if not meta["public"]:
+        # Only look up the signed-in person when the photo isn't public anyway.
+        viewer = current_user()
+        privileged = bool(viewer and (viewer["id"] == user_id or viewer["role"] in STAFF_ROLES))
+        if not privileged: abort(404)
     # The stored file name changes on every upload, so it identifies this exact photo.
-    etag = secure_filename(f"{user_id}-{u['photo'] or 'none'}-{size or 'full'}")
-    if request.if_none_match and etag in request.if_none_match: c.close(); return ("", 304, {"ETag": f'"{etag}"'})
-    key = (user_id, u["photo"], size)
+    etag = secure_filename(f"{user_id}-{meta['photo'] or 'none'}-{size or 'full'}")
+    cache_control = ("private" if privileged else "public") + ", max-age=86400"
+    if request.if_none_match and etag in request.if_none_match:
+        return ("", 304, {"ETag": f'"{etag}"', "Cache-Control": cache_control})
+    key = (user_id, meta["photo"], size)
     with _photo_cache_lock: cached = _photo_cache.get(key)
     if cached:
-        c.close(); data, mime = cached
+        data, mime = cached
     else:
-        row=c.execute("SELECT photo_data FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
+        c=db()
+        try: row=c.execute("SELECT photo_data FROM users WHERE id=?",(user_id,)).fetchone()
+        finally: c.close()
         if not row or not row["photo_data"]: abort(404)
-        data, mime = bytes(row["photo_data"]), u["photo_mime"] or "image/jpeg"
+        data, mime = bytes(row["photo_data"]), meta["mime"] or "image/jpeg"
         if max_side:
             small = resized_photo(data, max_side)
             if small and len(small[0]) < len(data): data, mime = small
@@ -1181,7 +1257,7 @@ def profile_media(user_id):
     resp = send_file(BytesIO(data), mimetype=mime, max_age=86400, etag=False, conditional=False)
     resp.set_etag(etag)
     # Owner/staff-only photos must not be stored by shared caches.
-    resp.headers["Cache-Control"] = ("private" if privileged else "public") + ", max-age=86400"
+    resp.headers["Cache-Control"] = cache_control
     return resp
 
 @app.route("/dashboard")
@@ -1664,6 +1740,17 @@ def service_worker():
     response = send_file(os.path.join(app.static_folder, "sw.js"), mimetype="application/javascript", max_age=0)
     response.headers["Cache-Control"] = "no-cache"
     return response
+
+# iPhones ask for /apple-touch-icon*.png at the site root on their own. Those were 404s, and each
+# 404 rendered a full page (with database calls) for nothing. Serve the icon instead.
+_APPLE_ICON_RE = re.compile(r"^/apple-touch-icon(-\d+x\d+)?(-precomposed)?\.png$")
+
+@app.before_request
+def apple_touch_icon():
+    if request.method in ("GET", "HEAD") and _APPLE_ICON_RE.match(request.path):
+        resp = send_file(os.path.join(app.static_folder, "images", "apple-touch-icon.png"), mimetype="image/png", max_age=604800)
+        resp.headers["Cache-Control"] = "public, max-age=604800"
+        return resp
 
 @app.route("/manifest.webmanifest")
 def web_manifest():
