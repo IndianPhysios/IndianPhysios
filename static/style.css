@@ -3228,3 +3228,40 @@ h1 .ux-verified-lg, h2 .ux-verified-lg { font-size: 15px; margin-left: 6px; }
 .ux-ig-note { flex-basis: 100%; margin: 2px 0 0; font-size: 14px; color: #8a1f5a; font-weight: 600; }
 .ux-ig-note:empty { display: none; }
 .profile-hero-actions .ux-ig-btn { margin-top: 8px; }
+
+/* ---------- SEO city landing pages (Dec 2026) ---------- */
+.ux-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 14px 0 10px; font-size: 13.5px; color: #697586; }
+.ux-crumbs a { color: #697586; font-weight: 600; }
+.ux-crumbs a:hover { color: var(--ux-blue); }
+.ux-crumbs [aria-current] { color: var(--ux-ink); font-weight: 700; }
+.ux-city { padding-top: 24px; }
+.ux-city-filters { grid-template-columns: 1.4fr 1fr 1.2fr auto; }
+.ux-city .ux-person-card h3.ux-card-title { font-size: 19px; }
+.ux-city-join { display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; margin-top: 32px; background: var(--ux-blue-soft); border-color: #d5e3fb; }
+.ux-city-join h2 { margin: 0 0 6px; font-size: 22px; color: var(--ux-ink); }
+.ux-city-join p { margin: 0; max-width: 620px; color: #344054; line-height: 1.55; }
+.ux-city-join-actions { display: flex; align-items: center; gap: 8px; }
+.ux-city-about { max-width: 780px; margin-top: 12px; }
+.ux-city-about p { color: #344054; line-height: 1.65; margin: 6px 0 14px; }
+.ux-city-about h3 { font-size: 16.5px; margin: 18px 0 4px; color: var(--ux-ink); }
+.ux-city-links .ux-chip { padding: 7px 13px; font-size: 14px; }
+.ux-city-links .ux-chip:hover { background: var(--ux-blue-soft); color: var(--ux-blue); }
+.ux-city-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+.ux-city-tile { display: flex; flex-direction: column; gap: 6px; padding: 16px 18px; }
+.ux-city-tile:hover { border-color: #b9cff5; box-shadow: 0 8px 22px rgba(16, 24, 40, .08); }
+.ux-city-tile strong { color: var(--ux-ink); font-size: 16px; }
+.fp-hero ~ .ux-city-links, .search-box ~ .ux-city-links { margin-top: 8px; }
+/* Footer gets a fourth column for city links. */
+.site-footer-content { grid-template-columns: 1.3fr .7fr 1.3fr 1fr; gap: 48px; }
+.footer-city-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 18px; }
+.site-footer .footer-cities a { font-size: 14.5px; }
+.site-footer .footer-city-all { margin-top: 4px; font-weight: 700; }
+@media (max-width: 900px) {
+    .site-footer-content { grid-template-columns: 1fr 1fr; gap: 32px; }
+}
+@media (max-width: 700px) {
+    .site-footer-content { grid-template-columns: 1fr; gap: 30px; }
+    .ux-city-filters { grid-template-columns: 1fr 1fr; }
+    .ux-city-filters .ux-filter:first-child, .ux-city-filters .ux-filter-actions { grid-column: 1 / -1; }
+    .ux-city-join-actions, .ux-city-join-actions .btn { width: 100%; text-align: center; }
+}

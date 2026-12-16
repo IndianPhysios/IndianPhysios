@@ -966,3 +966,77 @@ def test_db_falls_back_to_direct_connection_when_pool_is_exhausted(appmod, monke
 def test_postgres_connections_have_network_timeouts(appmod):
     kw = appmod._PG_CONNECT_KWARGS
     assert kw["connect_timeout"] > 0 and kw["keepalives"] == 1 and kw["tcp_user_timeout"] > 0
+
+
+# ---------- SEO city landing pages ----------
+
+def test_city_page_lists_only_public_physios_in_that_city(client, appmod):
+    add_user(appmod, "a@example.com", name="Asha Shah", city=" ahmedabad ", specialization="Orthopaedic")
+    add_user(appmod, "b@example.com", name="Bhavin Amdavad", city="Amdavad")
+    add_user(appmod, "c@example.com", name="Chirag Surat", city="Surat")
+    add_user(appmod, "d@example.com", name="Dev Unverified", city="Ahmedabad", verified_email=0)
+    add_user(appmod, "e@example.com", name="Esha Disabled", city="Ahmedabad", disabled=1)
+    add_user(appmod, "f@example.com", name="Farah Moderator", city="Ahmedabad", role="moderator")
+    add_user(appmod, "owner@example.com", name="Owner Account", city="Ahmedabad")
+    r = client.get("/physiotherapist-in-ahmedabad")
+    assert r.status_code == 200
+    html = r.get_data(as_text=True)
+    assert "<h1>Find a Physiotherapist in Ahmedabad</h1>" in html
+    assert "Asha Shah" in html and "Bhavin Amdavad" in html
+    for hidden in ("Chirag Surat", "Dev Unverified", "Esha Disabled", "Farah Moderator", "Owner Account"):
+        assert hidden not in html
+    assert '<link rel="canonical" href="http://localhost/physiotherapist-in-ahmedabad">' in html
+    assert "<title>Physiotherapists in Ahmedabad, Gujarat | Indian Physios</title>" in html
+    assert 'name="robots"' not in html
+    assert "Join as a Physio" in html
+
+
+def test_city_page_structured_data_is_valid_json(client, appmod):
+    import json, re
+    add_user(appmod, "a@example.com", name="Asha </script> Shah", city="Ahmedabad", specialization="Neuro")
+    html = client.get("/physiotherapist-in-ahmedabad").get_data(as_text=True)
+    block = re.search(r'<script type="application/ld\+json">(.*?)</script>', html, re.S).group(1)
+    data = json.loads(block)
+    page, crumbs = data
+    assert page["@type"] == "CollectionPage"
+    item = page["mainEntity"]["itemListElement"][0]["item"]
+    assert item["@type"] == "Physiotherapy" and item["name"] == "Asha </script> Shah"
+    assert item["address"]["addressLocality"] == "Ahmedabad" and item["address"]["addressCountry"] == "IN"
+    assert crumbs["@type"] == "BreadcrumbList"
+
+
+def test_city_page_filters_and_noindex(client, appmod):
+    add_user(appmod, "a@example.com", name="Asha Shah", city="Ahmedabad", specialization="Orthopaedic")
+    add_user(appmod, "b@example.com", name="Bina Joshi", city="Ahmedabad", specialization="Neuro")
+    html = client.get("/physiotherapist-in-ahmedabad?specialization=neuro").get_data(as_text=True)
+    assert "Bina Joshi" in html and "Asha Shah" not in html
+    assert '<meta name="robots" content="noindex,follow">' in html
+    assert '<link rel="canonical" href="http://localhost/physiotherapist-in-ahmedabad">' in html
+
+
+def test_city_page_empty_unknown_and_uppercase(client, appmod):
+    r = client.get("/physiotherapist-in-lucknow")
+    assert r.status_code == 200 and "are joining now" in r.get_data(as_text=True)
+    assert client.get("/physiotherapist-in-atlantis").status_code == 404
+    r = client.get("/physiotherapist-in-Ahmedabad")
+    assert r.status_code == 301 and r.headers["Location"].endswith("/physiotherapist-in-ahmedabad")
+
+
+def test_browse_cities_sitemap_and_footer_links(client, appmod):
+    from seo_cities import CITIES
+    add_user(appmod, "a@example.com", name="Asha Shah", city="Baroda")
+    html = client.get("/physiotherapists").get_data(as_text=True)
+    assert "1 physio listed" in html
+    sitemap = client.get("/sitemap.xml").get_data(as_text=True)
+    for c in CITIES:
+        assert f"/physiotherapist-in-{c['slug']}</loc>" in sitemap
+        assert f'href="/physiotherapist-in-{c["slug"]}"' in html  # footer
+    assert "/physiotherapists</loc>" in sitemap
+    assert "/find-physio</loc>" in sitemap
+
+
+def test_public_urls_use_https_in_production(client, appmod, monkeypatch):
+    monkeypatch.setattr(appmod, "IS_PRODUCTION", True)
+    html = client.get("/physiotherapist-in-surat").get_data(as_text=True)
+    assert '<link rel="canonical" href="https://localhost/physiotherapist-in-surat">' in html
+    assert "<loc>https://localhost/physiotherapist-in-surat</loc>" in client.get("/sitemap.xml").get_data(as_text=True)

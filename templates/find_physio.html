@@ -210,6 +210,14 @@
 
 {{ search_form }}
 
+<section class="ux-city-links">
+    <h2 class="ux-section-title">Browse physiotherapists by city</h2>
+    <div class="ux-chips">
+        {% for c in seo_cities %}<a class="ux-chip" href="{{ url_for('city_page', slug=c.slug) }}">{{ c.name }}</a>{% endfor %}
+        <a class="ux-chip ux-chip-strong" href="{{ url_for('browse_cities') }}">All cities →</a>
+    </div>
+</section>
+
 {% endif %}
 
 {% endblock %}

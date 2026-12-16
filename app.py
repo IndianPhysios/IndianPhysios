@@ -596,8 +596,15 @@ def time_ago(value):
 
 # --- Sharing on WhatsApp ---------------------------------------------------
 # Links shared outside the site must be absolute, so use APP_BASE_URL when it is set.
+def public_base_url():
+    # Render ends HTTPS before the app, so request.host_url says http://. Google should only ever see https.
+    base = APP_BASE_URL or request.host_url.rstrip("/")
+    if IS_PRODUCTION and base.startswith("http://"):
+        base = "https://" + base[len("http://"):]
+    return base
+
 def site_url(endpoint, **values):
-    return (APP_BASE_URL or request.host_url.rstrip("/")) + url_for(endpoint, **values)
+    return public_base_url() + url_for(endpoint, **values)
 
 def whatsapp_url(text):
     # wa.me with no number opens WhatsApp's "choose a chat" screen with the text filled in.
@@ -1277,6 +1284,133 @@ def public_physio(user_id):
         user=user
     )
 
+# ---------------------------------------------------------------------------
+# SEO city landing pages: /physiotherapist-in-<city>. The list of cities lives in seo_cities.py.
+from seo_cities import CITIES, CITY_BY_SLUG, city_match_names
+app.jinja_env.globals["seo_cities"] = CITIES  # footer "Browse by City" links
+
+PUBLIC_PHYSIO_WHERE = (
+    "users.verified_email=1 AND users.disabled=0 "
+    "AND COALESCE(users.role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(users.email)<>? "
+    "AND COALESCE(cm.status,'visible')='visible'"
+)
+
+def city_physios(city, name="", specialization="", pincode=""):
+    # Same rules as /find-physio: verified email, active, not staff, not hidden by moderation.
+    names = city_match_names(city)
+    conditions = [PUBLIC_PHYSIO_WHERE, "LOWER(TRIM(COALESCE(users.city,''))) IN (" + ",".join("?" for _ in names) + ")"]
+    params = [admin_email()] + names
+    for column, value in (("users.name", name), ("users.specialization", specialization), ("users.pincode", pincode)):
+        if value:
+            conditions.append(f"LOWER(COALESCE({column},'')) LIKE LOWER(?)")
+            params.append(f"%{value}%")
+    c = db()
+    rows = c.execute(f"""
+        SELECT users.id, users.name, users.specialization, users.education, users.experience,
+               users.city, users.state, users.pincode, users.photo, users.verified_physio
+        FROM users
+        LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id
+        WHERE {' AND '.join(conditions)}
+        ORDER BY users.verified_physio DESC, users.name
+    """, tuple(params)).fetchall()
+    c.close()
+    return rows
+
+def city_counts():
+    # Number of listed physios per landing-page city, for the "Browse by city" page.
+    c = db()
+    rows = c.execute(f"""
+        SELECT LOWER(TRIM(COALESCE(users.city,''))) AS city_key, COUNT(*) AS n
+        FROM users
+        LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id
+        WHERE {PUBLIC_PHYSIO_WHERE}
+        GROUP BY LOWER(TRIM(COALESCE(users.city,'')))
+    """, (admin_email(),)).fetchall()
+    c.close()
+    by_key = {r["city_key"]: r["n"] for r in rows}
+    return {city["slug"]: sum(by_key.get(n, 0) for n in city_match_names(city)) for city in CITIES}
+
+def json_ld(data):
+    # JSON for a <script type="application/ld+json"> block; "</" is escaped so it can't close the tag.
+    return json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+
+@app.route("/physiotherapists")
+def browse_cities():
+    counts = city_counts()
+    states = {}
+    for city in CITIES:
+        states.setdefault(city["state"], []).append(city)
+    data = {
+        "@context": "https://schema.org",
+        "@type": "CollectionPage",
+        "name": "Find a Physiotherapist by City",
+        "url": site_url("browse_cities"),
+        "hasPart": [{"@type": "WebPage", "name": f"Physiotherapists in {c['name']}", "url": site_url("city_page", slug=c["slug"])} for c in CITIES],
+    }
+    return render_template("browse_cities.html", cities=CITIES, states=states, counts=counts, structured_data=json_ld(data))
+
+@app.route("/physiotherapist-in-<slug>")
+def city_page(slug):
+    if slug != slug.lower():
+        return redirect(url_for("city_page", slug=slug.lower(), **request.args), code=301)
+    city = CITY_BY_SLUG.get(slug)
+    if not city:
+        abort(404)
+    name = request.args.get("name", "").strip()[:100]
+    specialization = request.args.get("specialization", "").strip()[:100]
+    pincode = request.args.get("pincode", "").strip()[:10]
+    filtered = bool(name or specialization or pincode)
+    physios = city_physios(city, name, specialization, pincode)
+    page_url = site_url("city_page", slug=slug)
+
+    items = []
+    for i, p in enumerate(physios, start=1):
+        business = {
+            "@type": "Physiotherapy",
+            "name": p["name"],
+            "url": site_url("public_physio", user_id=p["id"]),
+            "address": {
+                "@type": "PostalAddress",
+                "addressLocality": (p["city"] or city["name"]).strip(),
+                "addressRegion": (p["state"] or city["state"]).strip(),
+                "addressCountry": "IN",
+            },
+        }
+        if p["pincode"]:
+            business["address"]["postalCode"] = str(p["pincode"]).strip()
+        if p["specialization"]:
+            business["description"] = f"{p['specialization']} physiotherapist in {city['name']}"
+        if p["photo"]:
+            business["image"] = site_url("profile_media", user_id=p["id"])
+        items.append({"@type": "ListItem", "position": i, "item": business})
+
+    data = [
+        {
+            "@context": "https://schema.org",
+            "@type": "CollectionPage",
+            "name": f"Physiotherapists in {city['name']}",
+            "url": page_url,
+            "about": {"@type": "City", "name": city["name"], "containedInPlace": {"@type": "State", "name": city["state"]}},
+            "mainEntity": {"@type": "ItemList", "numberOfItems": len(items), "itemListElement": items},
+        },
+        {
+            "@context": "https://schema.org",
+            "@type": "BreadcrumbList",
+            "itemListElement": [
+                {"@type": "ListItem", "position": 1, "name": "Home", "item": site_url("home")},
+                {"@type": "ListItem", "position": 2, "name": "Physiotherapists by city", "item": site_url("browse_cities")},
+                {"@type": "ListItem", "position": 3, "name": city["name"], "item": page_url},
+            ],
+        },
+    ]
+    nearby = [c for c in CITIES if c["state"] == city["state"] and c["slug"] != slug]
+    others = [c for c in CITIES if c["state"] != city["state"]]
+    return render_template(
+        "city_page.html", city=city, physios=physios, filtered=filtered, name=name,
+        specialization=specialization, pincode=pincode, canonical_url=page_url,
+        nearby=nearby, others=others, structured_data=json_ld(data),
+    )
+
 def notify_physio_of_inquiry(recipient):
     # Tell the physio a patient wrote, without putting the patient's health details in the email.
     if not recipient:
@@ -1954,14 +2088,15 @@ def favicon():
 
 @app.route("/robots.txt")
 def robots_txt():
-    base = APP_BASE_URL or request.host_url.rstrip("/")
+    base = public_base_url()
     body = "User-agent: *\nDisallow: /admin\nDisallow: /staff/\nDisallow: /media/\nDisallow: /patient-message/\nSitemap: " + base + "/sitemap.xml\n"
     return app.response_class(body, mimetype="text/plain")
 
 @app.route("/sitemap.xml")
 def sitemap_xml():
-    base = APP_BASE_URL or request.host_url.rstrip("/")
-    pages = ["/", "/about", "/find-physio", "/register", "/login", "/privacy", "/terms"]
+    base = public_base_url()
+    pages = ["/", "/about", "/find-physio", "/physiotherapists", "/register", "/login", "/privacy", "/terms"]
+    pages += [url_for("city_page", slug=c["slug"]) for c in CITIES]
     urls = "".join(f"<url><loc>{base}{p}</loc></url>" for p in pages)
     body = f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>'
     return app.response_class(body, mimetype="application/xml")
