@@ -966,3 +966,70 @@ def test_db_falls_back_to_direct_connection_when_pool_is_exhausted(appmod, monke
 def test_postgres_connections_have_network_timeouts(appmod):
     kw = appmod._PG_CONNECT_KWARGS
     assert kw["connect_timeout"] > 0 and kw["keepalives"] == 1 and kw["tcp_user_timeout"] > 0
+
+
+# --- Job board --------------------------------------------------------------
+
+def _post_job(client, **overrides):
+    data = {"csrf_token": csrf(client), "title": "Sports Physiotherapist", "organization": "Move Well Clinic",
+            "city": "Ahmedabad", "state": "Gujarat", "description": "Full time, 2 years experience.",
+            "salary": "₹25,000 – ₹35,000 per month", "contact_phone": "98765 43210", "contact_email": "hr@movewell.in"}
+    data.update(overrides)
+    return client.post("/jobs", data=data, follow_redirects=True)
+
+
+def test_post_job_with_salary_and_contact(appmod, client):
+    a = add_user(appmod, "a@example.com", name="Dr. Asha Rao")
+    b = add_user(appmod, "b@example.com", name="Dr. Bina Shah")
+    login_as(client, a)
+    html = _post_job(client).get_data(as_text=True)
+    assert "Job posted" in html
+    row = appmod.db().execute("SELECT * FROM jobs").fetchone()
+    assert (row["state"], row["salary"], row["contact_phone"], row["contact_email"]) == \
+        ("Gujarat", "₹25,000 – ₹35,000 per month", "98765 43210", "hr@movewell.in")
+    assert "Remove job" in html and "Apply / Contact" not in html  # the poster sees their own controls
+    client.get("/logout")
+    login_as(client, b)
+    html = client.get("/jobs").get_data(as_text=True)
+    assert "Sports Physiotherapist" in html and "Ahmedabad, Gujarat" in html and "₹25,000 – ₹35,000 per month" in html
+    assert "Posted 16 Dec 2026" in html or "Posted " in html
+    assert "Apply / Contact" in html and "https://wa.me/919876543210?text=" in html
+    assert "mailto:hr@movewell.in" in html and "tel:9876543210" in html
+    assert "Remove job" not in html
+    assert "Sports Physiotherapist" in client.get("/jobs?q=Gujarat").get_data(as_text=True)
+
+
+def test_post_job_needs_contact_and_state(appmod, client):
+    a = add_user(appmod, "a@example.com")
+    login_as(client, a)
+    assert "phone number or email" in _post_job(client, contact_phone="", contact_email="").get_data(as_text=True)
+    assert "choose the state" in _post_job(client, state="Nowhere").get_data(as_text=True)
+    assert "valid phone number" in _post_job(client, contact_phone="12").get_data(as_text=True)
+    assert appmod.db().execute("SELECT COUNT(*) AS n FROM jobs").fetchone()["n"] == 0
+    _post_job(client, contact_email="", salary="")  # phone only, no salary: fine
+    assert appmod.db().execute("SELECT COUNT(*) AS n FROM jobs").fetchone()["n"] == 1
+
+
+def test_old_jobs_without_contact_still_render(appmod, client):
+    a = add_user(appmod, "a@example.com")
+    b = add_user(appmod, "b@example.com")
+    _seed_content(appmod, a, b)  # inserts a job with only the original columns
+    login_as(client, a)
+    html = client.get("/jobs").get_data(as_text=True)
+    assert "Senior Physio" in html and "Contact poster" in html and "Apply / Contact" not in html
+
+
+def test_only_poster_can_remove_job(appmod, client):
+    a = add_user(appmod, "a@example.com")
+    b = add_user(appmod, "b@example.com")
+    login_as(client, a)
+    _post_job(client)
+    job_id = appmod.db().execute("SELECT id FROM jobs").fetchone()["id"]
+    client.get("/logout")
+    login_as(client, b)
+    html = client.post(f"/jobs/{job_id}/delete", data={"csrf_token": csrf(client)}, follow_redirects=True).get_data(as_text=True)
+    assert "only remove jobs you posted" in html
+    client.get("/logout")
+    login_as(client, a)
+    client.post(f"/jobs/{job_id}/delete", data={"csrf_token": csrf(client)}, follow_redirects=True)
+    assert appmod.db().execute("SELECT COUNT(*) AS n FROM jobs").fetchone()["n"] == 0
