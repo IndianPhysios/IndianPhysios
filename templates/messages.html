@@ -1,114 +1,65 @@
 {% extends "base.html" %}
-
+{% import "_ui.html" as ui %}
 {% block title %}Messages · Indian Physios{% endblock %}
-
 {% block content %}
+<div class="ux-page ux-page-narrow">
 
-<div class="row">
+<header class="ux-page-head">
     <div>
-        <h1>💬 Messages</h1>
-        <p class="muted">
-            Your conversations and patient inquiries.
-        </p>
+        <h1>Messages</h1>
+        <p class="ux-lead">Chats with your connections and messages from patients.</p>
     </div>
-</div>
+    <a class="btn ghost" href="{{ url_for('connections') }}">New message</a>
+</header>
 
+{{ ui.push_card(push_public_key, csrf_token) }}
 
 {% if patient_inquiries %}
-
-<h2 style="margin-top:30px;">🩺 Patient Inquiries</h2>
-
-{% for inquiry in patient_inquiries %}
-
-<a
-    class="card"
-    style="display:block;text-decoration:none;color:inherit;margin-bottom:15px;"
-    href="{{ url_for('patient_inquiry', inquiry_id=inquiry.id) }}"
->
-
-    <div class="row">
-
-        <div>
-            <h2 style="margin:0;">
-                {{ inquiry.patient_name }}
-
-                {% if not inquiry.read_at %}
-                    <span class="notification-badge">NEW</span>
-                {% endif %}
-            </h2>
-
-            <small>
-                {{ inquiry.patient_email }}
-            </small>
-        </div>
-
-        <small>
-            {{ inquiry.created_at.replace('T',' ') }}
-        </small>
-
-    </div>
-
-    <p style="margin-bottom:0;">
-        {{ inquiry.body }}
-    </p>
-
-</a>
-
-{% endfor %}
-
+<section class="ux-card ux-list-card">
+    <h2 class="ux-list-title">From patients</h2>
+    {% for inquiry in patient_inquiries %}
+    <a class="ux-inbox-row{% if not inquiry.read_at %} unread{% endif %}" href="{{ url_for('patient_inquiry', inquiry_id=inquiry.id) }}">
+        <span class="ux-avatar ux-avatar-md ux-avatar-patient" aria-hidden="true">{{ inquiry.patient_name|initials }}</span>
+        <span class="ux-inbox-text">
+            <span class="ux-inbox-top">
+                <strong>{{ inquiry.patient_name }}</strong>
+                {% if not inquiry.read_at %}<span class="ux-new">New</span>{% endif %}
+                <time class="ux-meta" datetime="{{ inquiry.created_at }}">{{ inquiry.created_at|ago }}</time>
+            </span>
+            <span class="ux-inbox-preview">{{ inquiry.body[:140] }}{{ '…' if inquiry.body|length > 140 else '' }}</span>
+        </span>
+    </a>
+    {% endfor %}
+</section>
 {% endif %}
-
 
 {% if conversations %}
-
-<h2 style="margin-top:30px;">💬 Professional Conversations</h2>
-
-{% for c in conversations %}
-
-<a
-    class="card"
-    style="display:block;text-decoration:none;color:inherit;margin-bottom:15px;"
-    href="{{ url_for('message_user', user_id=c.other_id) }}"
->
-
-    <div class="row">
-
-        <div>
-            <h2 style="margin:0;">
-                {{ c.name }}
-            </h2>
-
-            <small>
-                {{ c.specialization or 'Physiotherapist' }}
-                {% if c.city %} · {{ c.city }}{% endif %}
-            </small>
-        </div>
-
-        <small>
-            {{ c.created_at.replace('T',' ') }}
-        </small>
-
-    </div>
-
-    <p style="margin-bottom:0;">
-        {{ c.body[:120] }}
-        {{ '…' if c.body|length > 120 else '' }}
-    </p>
-
-</a>
-
-{% endfor %}
-
-{% elif not patient_inquiries %}
-
-<div class="card">
-    <h2>No messages yet</h2>
-    <p>
-        Connect with another physiotherapist or receive a patient inquiry
-        to start a conversation.
-    </p>
-</div>
-
+<section class="ux-card ux-list-card">
+    <h2 class="ux-list-title">Physiotherapists</h2>
+    {% for c in conversations %}
+    {% set unread = c.receiver_id == current_user['id'] and not c.read_at %}
+    <a class="ux-inbox-row{% if unread %} unread{% endif %}" href="{{ url_for('message_user', user_id=c.other_id) }}">
+        {{ ui.avatar(c.other_id, c.name, c.photo, "md") }}
+        <span class="ux-inbox-text">
+            <span class="ux-inbox-top">
+                <strong>{{ c.name }}</strong>
+                {% if unread %}<span class="ux-new">New</span>{% endif %}
+                <time class="ux-meta" datetime="{{ c.created_at }}">{{ c.created_at|ago }}</time>
+            </span>
+            <span class="ux-inbox-preview">{% if c.sender_id == current_user['id'] %}You: {% endif %}{{ c.body[:120] }}{{ '…' if c.body|length > 120 else '' }}</span>
+        </span>
+    </a>
+    {% endfor %}
+</section>
 {% endif %}
 
+{% if not conversations and not patient_inquiries %}
+<div class="ux-empty">
+    <h2>No messages yet</h2>
+    <p>Connect with another physiotherapist to start a chat. Patients who find you can also message you here.</p>
+    <p><a class="btn" href="{{ url_for('directory') }}">Find physios to connect with</a></p>
+</div>
+{% endif %}
+
+</div>
 {% endblock %}

@@ -1,0 +1,83 @@
+{# Shared UI pieces. Import with: {% import "_ui.html" as ui %} #}
+
+{% macro avatar(user_id, name, photo, size="md") -%}
+{% if photo %}<img class="ux-avatar ux-avatar-{{ size }}" src="{{ url_for('profile_media', user_id=user_id) }}" alt="" loading="lazy">{% else %}<span class="ux-avatar ux-avatar-{{ size }}" aria-hidden="true">{{ name|initials }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro report(content_type, content_id, label="Report") -%}
+<details class="ux-report">
+    <summary>{{ label }}</summary>
+    <form method="post" action="{{ url_for('submit_content_report', content_type=content_type, content_id=content_id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Why are you reporting this?
+            <select name="reason" required>
+                <option value="">Choose a reason</option>
+                <option value="spam">Spam</option>
+                <option value="harassment">Harassment</option>
+                <option value="misinformation">Misinformation</option>
+                <option value="inappropriate">Inappropriate content</option>
+                <option value="impersonation">Impersonation</option>
+                <option value="other">Other</option>
+            </select>
+        </label>
+        <input name="details" maxlength="1000" placeholder="Optional details">
+        <button class="btn small" type="submit">Send report</button>
+    </form>
+</details>
+{%- endmacro %}
+
+{% macro push_card(push_public_key, csrf_token) -%}
+{% if push_public_key %}
+<section class="ux-card ux-push-card" data-push-card data-key="{{ push_public_key }}" data-csrf="{{ csrf_token }}" data-state="loading">
+    <div class="ux-push-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0-6 6v4l-2 3h16l-2-3V9a6 6 0 0 0-6-6zM10 19a2 2 0 0 0 4 0"/></svg>
+    </div>
+    <div class="ux-push-text">
+        <h2>Phone notifications</h2>
+        <p data-push-when="off working loading">Get an alert on this phone or computer when a patient or another physio messages you, even when the site is closed.</p>
+        <p data-push-when="on" hidden><strong>On for this device.</strong> You'll get an alert when someone messages you.</p>
+        <p data-push-when="blocked" hidden>Notifications are blocked for this site. Allow them in your browser or phone settings for Indian Physios, then reload this page.</p>
+        <p data-push-when="ios-install" hidden>On iPhone (iOS 16.4 or newer): tap the <strong>Share</strong> button in Safari, choose <strong>Add to Home Screen</strong>, then open Indian Physios from the new icon and turn notifications on here.</p>
+        <p data-push-when="unsupported" hidden>This browser can't show notifications. Try Chrome on Android or a computer, or Safari on iPhone after adding the site to your Home Screen.</p>
+        <p class="ux-meta" data-push-status role="status" aria-live="polite"></p>
+    </div>
+    <div class="ux-push-actions">
+        <button class="btn" type="button" data-push-on data-push-when="off" hidden>Turn on</button>
+        <button class="btn ghost small" type="button" data-push-test data-push-when="on" hidden>Send a test</button>
+        <button class="btn ghost small" type="button" data-push-off data-push-when="on" hidden>Turn off</button>
+    </div>
+</section>
+<script src="{{ url_for('static', filename='push.js') }}" defer></script>
+{% endif %}
+{%- endmacro %}
+
+{# Verified badge: email verified + complete profile (or verified by an admin). size: "sm" next to a name, "lg" as a pill. #}
+{% macro verified(user, size="sm") -%}
+{% if user.verified_physio %}<span class="ux-verified ux-verified-{{ size }}" title="Verified on Indian Physios: email confirmed and profile complete"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="ux-verified-seal" d="M12 1.8l2.4 1.8 3-.2.9 2.9 2.5 1.7-1 2.8 1 2.8-2.5 1.7-.9 2.9-3-.2L12 20.2l-2.4-1.8-3 .2-.9-2.9-2.5-1.7 1-2.8-1-2.8 2.5-1.7.9-2.9 3 .2z"/><path class="ux-verified-tick" d="M7.8 11.6l2.8 2.8 5.6-5.6"/></svg><span class="ux-verified-text">Verified</span></span>{% endif %}
+{%- endmacro %}
+
+{# WhatsApp share: opens WhatsApp (app on phones, WhatsApp Web on computers) with the text filled in. #}
+{% macro whatsapp_button(text, label="Share on WhatsApp", extra_class="", number="") -%}
+<a class="btn ux-wa-btn {{ extra_class }}" href="{{ whatsapp_url(text, number) }}" target="_blank" rel="noopener">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5a9.5 9.5 0 0 0-8.2 14.3L2.5 21.5l4.8-1.3A9.5 9.5 0 1 0 12 2.5z"/><path class="ux-wa-phone" d="M8.6 7.4c.2-.4.5-.4.8-.4h.5c.2 0 .4 0 .6.4l.8 1.9c.1.2.1.4 0 .6l-.6.8c-.1.2-.1.4 0 .6.7 1.2 1.6 2.1 2.9 2.8.2.1.4.1.6-.1l.8-.9c.2-.2.4-.2.6-.1l1.8.9c.3.1.4.3.4.5 0 .6-.3 1.5-1.1 1.9-.8.4-1.8.5-3.6-.3-2.2-1-3.8-3-4.4-4.2-.6-1.2-.6-2.3.1-3.2z"/></svg>
+    <span>{{ label }}</span>
+</a>
+{%- endmacro %}
+
+{# A link the physio can copy and paste anywhere (SMS, email, Instagram bio). #}
+{% macro copy_link(url, field_id, label="Link") -%}
+<div class="ux-copy">
+    <label class="ux-sr" for="{{ field_id }}">{{ label }}</label>
+    <input id="{{ field_id }}" type="text" value="{{ url }}" readonly onclick="this.select()">
+    <button class="btn ghost small" type="button" data-copy="{{ url }}">Copy link</button>
+</div>
+{%- endmacro %}
+
+{# Instagram has no "share this link" web address like WhatsApp, so this copies the caption and link.
+   On phones it also opens the share sheet, where the physio can pick Instagram. #}
+{% macro instagram_button(text, label="Share on Instagram") -%}
+<button class="btn ux-ig-btn" type="button" data-ig-share="{{ text }}">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4.2"/><circle class="ux-ig-dot" cx="17.3" cy="6.7" r="1.1"/></svg>
+    <span>{{ label }}</span>
+</button>
+{%- endmacro %}

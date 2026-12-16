@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+
+{% block title %}Find a Physiotherapist by City in India | Indian Physios{% endblock %}
+{% block description %}Browse physiotherapists in Ahmedabad, Mumbai, Delhi, Bangalore, Chennai, Hyderabad, Pune and more Indian cities. Compare physios by speciality and message them directly. Free for patients.{% endblock %}
+{% block og_title %}Find a Physiotherapist by City · Indian Physios{% endblock %}
+{% block canonical %}<link rel="canonical" href="{{ site_url('browse_cities') }}">
+<meta property="og:url" content="{{ site_url('browse_cities') }}">{% endblock %}
+{% block head_extra %}<script type="application/ld+json">{{ structured_data|safe }}</script>{% endblock %}
+
+{% block content %}
+
+<nav class="ux-crumbs" aria-label="Breadcrumb">
+    <a href="{{ url_for('home') }}">Home</a>
+    <span aria-hidden="true">›</span>
+    <span aria-current="page">Physiotherapists by city</span>
+</nav>
+
+<div class="ux-page">
+
+<header class="ux-page-head">
+    <div>
+        <span class="ux-eyebrow">Browse by city</span>
+        <h1>Find a Physiotherapist by City</h1>
+        <p class="ux-lead">Pick your city to see physiotherapists near you, or <a href="{{ url_for('find_physio') }}">search by PIN code</a>.</p>
+    </div>
+</header>
+
+{% for state, state_cities in states|dictsort %}
+<section class="ux-city-state">
+    <h2 class="ux-section-title">{{ state }}</h2>
+    <div class="ux-city-grid">
+        {% for c in state_cities %}
+        <a class="ux-card ux-city-tile" href="{{ url_for('city_page', slug=c.slug) }}">
+            <strong>Physiotherapist in {{ c.name }}</strong>
+            <span class="ux-meta">{% if counts[c.slug] %}{{ counts[c.slug] }} physio{{ '' if counts[c.slug] == 1 else 's' }} listed{% else %}See physios →{% endif %}</span>
+        </a>
+        {% endfor %}
+    </div>
+</section>
+{% endfor %}
+
+<section class="ux-card ux-city-join">
+    <div>
+        <h2>Are you a physiotherapist?</h2>
+        <p>Create a free profile so patients in your city can find you and message you directly.</p>
+    </div>
+    <div class="ux-city-join-actions">
+        <a class="btn" href="{{ url_for('register') }}">Join as a Physio</a>
+    </div>
+</section>
+
+</div>
+
+{% endblock %}

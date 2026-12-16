@@ -1,24 +1,13 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 
 {% block title %}Find a Physiotherapist · Indian Physios{% endblock %}
 
 {% block content %}
 
-<section class="hero">
-    <div>
-        <span class="pill">🩺 Find a Physiotherapist</span>
-
-        <h1>Find the right physiotherapist near you.</h1>
-
-        <p>
-            Search for physiotherapists by name, location,
-            specialization, education, or experience.
-        </p>
-    </div>
-</section>
-
+{% set search_form %}
 <section class="card search-box">
-    <h2>Find a Physiotherapist</h2>
+    <h2>{% if searched %}Search again{% else %}Find a Physiotherapist{% endif %}</h2>
 
     <p class="muted">
         You can search using any one field or combine multiple fields.
@@ -44,7 +33,7 @@
                     type="text"
                     name="state"
                     value="{{ request.args.get('state', '') }}"
-                    placeholder="e.g. Iowa"
+                    placeholder="e.g. Gujarat"
                 >
             </label>
 
@@ -54,17 +43,17 @@
                     type="text"
                     name="city"
                     value="{{ request.args.get('city', '') }}"
-                    placeholder="e.g. Cedar Rapids"
+                    placeholder="e.g. Ahmedabad"
                 >
             </label>
 
             <label>
-                Pincode / ZIP
+                PIN code
                 <input
                     type="text"
                     name="pincode"
                     value="{{ request.args.get('pincode', '') }}"
-                    placeholder="e.g. 52402"
+                    placeholder="e.g. 380001"
                 >
             </label>
 
@@ -117,11 +106,12 @@
 
     </form>
 </section>
-
+{% endset %}
 
 {% if searched %}
+{# Someone has searched: show the matching physios first, then the search form to refine #}
 
-<section style="margin-top:30px;">
+<section class="fp-results">
 
     <h2>Physiotherapists</h2>
 
@@ -141,8 +131,7 @@
                 >
             {% endif %}
 
-            <h3>{{ user.name }}</h3>
-            {% if user.verified_physio %}<p class="verified-badge">✔ Verified physiotherapist</p>{% endif %}
+            <h3>{{ user.name }} {{ ui.verified(user) }}</h3>
 
             {% if user.specialization %}
                 <p><strong>Specialization:</strong> {{ user.specialization }}</p>
@@ -166,7 +155,7 @@
             {% endif %}
 
             {% if user.pincode %}
-                <p><strong>Pincode / ZIP:</strong> {{ user.pincode }}</p>
+                <p><strong>PIN code:</strong> {{ user.pincode }}</p>
             {% endif %}
 
             <a
@@ -193,6 +182,40 @@
 
     {% endif %}
 
+</section>
+
+<div class="fp-refine">
+{{ search_form }}
+</div>
+
+{% else %}
+
+<section class="fp-hero ia-bleed">
+    <img class="fp-hero-img"
+         src="{{ url_for('static', filename='images/find-hero.jpg') }}"
+         alt="A physiotherapist helping a patient bend his knee in a bright clinic">
+    <div class="fp-hero-shade"></div>
+
+    <div class="fp-hero-inner">
+        <span class="pill">🩺 Find a Physiotherapist</span>
+
+        <h1>Find the right physiotherapist near you.</h1>
+
+        <p>
+            Search for physiotherapists by name, location,
+            specialization, education, or experience.
+        </p>
+    </div>
+</section>
+
+{{ search_form }}
+
+<section class="ux-city-links">
+    <h2 class="ux-section-title">Browse physiotherapists by city</h2>
+    <div class="ux-chips">
+        {% for c in seo_cities %}<a class="ux-chip" href="{{ url_for('city_page', slug=c.slug) }}">{{ c.name }}</a>{% endfor %}
+        <a class="ux-chip ux-chip-strong" href="{{ url_for('browse_cities') }}">All cities →</a>
+    </div>
 </section>
 
 {% endif %}

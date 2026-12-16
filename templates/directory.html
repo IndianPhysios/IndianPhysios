@@ -1,119 +1,65 @@
 {% extends "base.html" %}
-
+{% import "_ui.html" as ui %}
 {% block title %}Directory · Indian Physios{% endblock %}
-
 {% block content %}
+<div class="ux-page">
 
-<section class="directory-hero">
+<header class="ux-page-head">
     <div>
         <h1>Physiotherapist Directory</h1>
-        <p class="muted">Find and connect with verified physiotherapists across India.</p>
+        <p class="ux-lead">Find physiotherapists across India and grow your professional network.</p>
     </div>
+</header>
 
-
-        </div>
+{% set filtered = q or state or city or specialization %}
+<form class="ux-filters" method="get" role="search">
+    <label class="ux-filter ux-filter-wide">Search
+        <input name="q" value="{{ q }}" placeholder="Name, speciality, qualification or city">
+    </label>
+    <label class="ux-filter">State
+        <select name="state">
+            <option value="">All states</option>
+            {% for s in states %}<option value="{{ s }}"{% if s|lower == state|lower %} selected{% endif %}>{{ s }}</option>{% endfor %}
+        </select>
+    </label>
+    <label class="ux-filter">City
+        <input name="city" value="{{ city or '' }}" placeholder="Any city">
+    </label>
+    <label class="ux-filter">Speciality
+        <input name="specialization" value="{{ specialization or '' }}" placeholder="e.g. Ortho, Neuro" list="ux-specialities">
+        <datalist id="ux-specialities">
+            <option value="Orthopaedic"><option value="Neuro"><option value="Sports"><option value="Pediatric"><option value="Geriatric"><option value="Cardio-respiratory"><option value="Women's health">
+        </datalist>
+    </label>
+    <div class="ux-filter-actions">
+        <button class="btn" type="submit">Search</button>
+        {% if filtered %}<a class="ux-clear" href="{{ url_for('directory') }}">Clear filters</a>{% endif %}
     </div>
-</section>
-
-<form class="directory-filters" method="get">
-
-    <div class="filter-field filter-search">
-        <label>Search</label>
-        <input name="q" value="{{q}}" placeholder="Name, specialty, qualification or city">
-    </div>
-
-    <div class="filter-field">
-        <label>State</label>
-        <input name="state" value="{{state}}" placeholder="All States">
-    </div>
-
-    <div class="filter-field">
-        <label>City</label>
-        <input name="city" value="{{city or ''}}" placeholder="All Cities">
-    </div>
-
-    <div class="filter-field">
-        <label>Specialization</label>
-        <input name="specialization" value="{{specialization or ''}}" placeholder="All Specializations">
-    </div>
-
-    <button class="btn directory-search-btn" type="submit">⌕ &nbsp; Search</button>
-
-    <div class="filter-bottom">
-        <a href="{{url_for('directory')}}" class="clear-filters">↻ &nbsp; Clear filters</a>
-        <div class="sort-placeholder">Showing {{ users|length }} result{% if users|length != 1 %}s{% endif %}</div>
-    </div>
-
 </form>
 
-<div class="directory-results">
-    <div class="results-label">Showing {{ users|length }} result{% if users|length != 1 %}s{% endif %}</div>
+<p class="ux-count">{{ users|length }} physiotherapist{{ '' if users|length == 1 else 's' }}{% if filtered %} found{% endif %}</p>
 
-    {% for u in users %}
-
-    <a class="directory-card" href="{{url_for('profile',user_id=u.id)}}">
-
-        <div class="directory-person">
-            <div class="avatar directory-avatar">
-                {{u.name[:1].upper()}}
-            </div>
-
-            <div class="directory-person-info">
-                <div class="directory-name-row">
-                    <h3>{{u.name}}</h3>
-                    {% if u.verified_email %}
-                    <span class="verified-badge">✓ Verified</span>
-                    {% endif %}
-                </div>
-
-                <p class="directory-title">
-                    {{u.specialization or "Physiotherapist"}} ·
-                    {{u.qualification or "Qualification not listed"}}
-                </p>
-
-                <p class="directory-location">
-                    📍 {{u.city or ""}}{% if u.city and u.state %}, {% endif %}{{u.state or ""}}
-                </p>
+<div class="ux-people">
+{% for u in users %}
+    <a class="ux-card ux-person-card" href="{{ url_for('profile', user_id=u.id) }}">
+        {{ ui.avatar(u.id, u.name, u.photo, "lg") }}
+        <div class="ux-person-body">
+            <h2 class="ux-card-title">{{ u.name }} {{ ui.verified(u) }}</h2>
+            <p class="ux-person-role">{{ u.specialization or "Physiotherapist" }}{% if u.qualification %} · {{ u.qualification }}{% endif %}</p>
+            {% if u.city or u.state %}<p class="ux-meta">📍 {{ u.city or "" }}{% if u.city and u.state %}, {% endif %}{{ u.state or "" }}</p>{% endif %}
+            <div class="ux-chips">
+                {% if not u.verified_physio and u.verified_email %}<span class="ux-chip ux-chip-muted">✓ Email verified</span>{% endif %}
             </div>
         </div>
-
-        <div class="directory-divider"></div>
-
-        <div class="directory-detail">
-            <span class="detail-icon">🩺</span>
-            <div>
-                <small>Specialization</small>
-                <strong>{{u.specialization or "Not specified"}}</strong>
-            </div>
-        </div>
-
-        <div class="directory-detail">
-            <span class="detail-icon">🎓</span>
-            <div>
-                <small>Qualification</small>
-                <strong>{{u.qualification or "Not specified"}}</strong>
-            </div>
-        </div>
-
-        <div class="directory-detail">
-            <span class="detail-icon">📍</span>
-            <div>
-                <small>Location</small>
-                <strong>{{u.city or "Not specified"}}{% if u.city and u.state %}, {% endif %}{{u.state or ""}}</strong>
-            </div>
-        </div>
-
-        <span class="view-profile-btn">View Profile</span>
-
+        <span class="ux-person-cta">View profile →</span>
     </a>
-
-    {% else %}
-
-    <div class="card">
-        No professionals found yet.
+{% else %}
+    <div class="ux-empty">
+        <h2>No physiotherapists found</h2>
+        <p>Try fewer filters or a nearby city.{% if filtered %} <a href="{{ url_for('directory') }}">Clear filters</a>{% endif %}</p>
     </div>
-
-    {% endfor %}
+{% endfor %}
 </div>
 
+</div>
 {% endblock %}

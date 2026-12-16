@@ -1,6 +1,10 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 
 {% block title %}{{ user.name }} · Indian Physios{% endblock %}
+{% block og_title %}{{ user.name }}, physiotherapist{% if user.city %} in {{ user.city }}{% endif %}{% endblock %}
+{% block og_description %}{{ user.specialization or "Physiotherapist" }}{% if user.city or user.state %} · {{ user.city or "" }}{% if user.city and user.state %}, {% endif %}{{ user.state or "" }}{% endif %}. View the profile and send a message on Indian Physios.{% endblock %}
+{% block og_image %}{% if user.photo %}{{ site_url('profile_media', user_id=user.id) }}{% else %}{{ super() }}{% endif %}{% endblock %}
 
 {% block content %}
 
@@ -8,8 +12,7 @@
     <div>
         <span class="pill">🩺 Physiotherapist Profile</span>
 
-        <h1>{{ user.name }}</h1>
-        {% if user.verified_physio %}<p class="verified-badge">✔ Verified physiotherapist</p>{% endif %}
+        <h1>{{ user.name }} {{ ui.verified(user, "lg") }}</h1>
 
         {% if user.specialization %}
             <p><strong>{{ user.specialization }}</strong></p>
@@ -59,7 +62,7 @@
     {% endif %}
 
     {% if user.pincode %}
-        <p><strong>Pincode / ZIP:</strong> {{ user.pincode }}</p>
+        <p><strong>PIN code:</strong> {{ user.pincode }}</p>
     {% endif %}
 
     {% if user.clinic %}
@@ -81,13 +84,17 @@
         </p>
     {% endif %}
 
-    <div style="margin-top:25px;">
+    <div class="ux-share-actions" style="margin-top:25px;">
         <a
             class="btn"
             href="{{ url_for('patient_message', user_id=user.id) }}"
         >
             ✉️ Send a Message
         </a>
+
+        {% set own = current_user and current_user.id == user.id %}
+        {{ ui.whatsapp_button(profile_share_text(user, own=own), "Share my profile on WhatsApp" if own else "Share on WhatsApp") }}
+        {{ ui.instagram_button(profile_share_text(user, own=own), "Share on Instagram") }}
 
         <a
             class="btn secondary"

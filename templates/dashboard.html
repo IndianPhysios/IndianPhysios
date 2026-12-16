@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_ui.html" as ui %}
 
 {% block title %}Dashboard · Indian Physios{% endblock %}
 
@@ -17,6 +18,66 @@
         <a class="btn" href="{{ url_for('edit_profile') }}">
             ✎ Edit Profile
         </a>
+    </section>
+
+    <!-- PROFILE COMPLETION -->
+    {% if completion.missing %}
+    <section class="ux-card ux-progress-card" aria-labelledby="profile-progress-title">
+        <div class="ux-progress-head">
+            <div>
+                <span class="ux-eyebrow">Your profile</span>
+                <h2 id="profile-progress-title" class="ux-card-title">Profile {{ completion.percent }}% complete</h2>
+                <p class="ux-meta">Reach 100% to get the <strong>✓ Verified</strong> badge next to your name. Complete profiles also get more patient inquiries and can appear in Top Physios.</p>
+            </div>
+            <a class="btn" href="{{ url_for('edit_profile') }}">Complete profile</a>
+        </div>
+        <div class="ux-progress" role="progressbar" aria-valuenow="{{ completion.percent }}" aria-valuemin="0" aria-valuemax="100" aria-label="Profile completion">
+            <span style="width: {{ completion.percent }}%"></span>
+        </div>
+        <p class="ux-progress-count">{{ completion.done }} of {{ completion.total }} done · still to add:</p>
+        <ul class="ux-progress-list">
+            {% for item in completion.missing %}
+            <li><a href="{{ url_for('edit_profile') }}#field-{{ item.field }}"><span class="ux-progress-dot" aria-hidden="true">+</span>{{ item.label }}</a></li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% else %}
+    <section class="ux-card ux-progress-card ux-progress-done">
+        <span class="ux-progress-check" aria-hidden="true">✓</span>
+        <div>
+            <h2 class="ux-card-title">Your profile is 100% complete {{ ui.verified(user, "lg") }}</h2>
+            <p class="ux-meta">{% if user.verified_physio %}Patients and physios see the Verified badge next to your name. Keep these details filled in to keep it.{% else %}Nice work. Keep it up to date so patients and colleagues see the latest.{% endif %}</p>
+        </div>
+    </section>
+    {% endif %}
+
+    {{ ui.push_card(push_public_key, csrf_token) }}
+
+    <!-- SHARE & INVITE -->
+    <section class="ux-share-grid">
+        {% if profile_is_public %}
+        <div class="ux-card ux-share-card">
+            <span class="dash-card-label">SHARE YOUR PROFILE</span>
+            <h2>Let patients find you</h2>
+            <p>Send your public profile to patients and family on WhatsApp or Instagram. Anyone can open it, no login needed.</p>
+            <div class="ux-share-actions">
+                {{ ui.whatsapp_button(profile_share_text(user, own=True), "Share my profile on WhatsApp") }}
+                {{ ui.instagram_button(profile_share_text(user, own=True)) }}
+                <a class="btn ghost small" href="{{ url_for('public_physio', user_id=user.id) }}" target="_blank" rel="noopener">See what patients see</a>
+            </div>
+            {{ ui.copy_link(site_url('public_physio', user_id=user.id), "share-profile-link", "Your public profile link") }}
+        </div>
+        {% endif %}
+        <div class="ux-card ux-share-card">
+            <span class="dash-card-label">INVITE A COLLEAGUE</span>
+            <h2>Grow the community</h2>
+            <p>Know a physiotherapist who should be here? Invite them in one tap. Joining is free.</p>
+            <div class="ux-share-actions">
+                {{ ui.whatsapp_button(invite_text(user), "Invite on WhatsApp") }}
+                {{ ui.instagram_button(invite_text(user), "Invite on Instagram") }}
+            </div>
+            {{ ui.copy_link(invite_link(user), "invite-link", "Your invite link") }}
+        </div>
     </section>
 
     <!-- QUICK ACTIONS -->
