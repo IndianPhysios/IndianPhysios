@@ -304,6 +304,10 @@ def test_owner_and_staff_hidden_from_patient_search(appmod, client):
     assert client.get(f"/public-physio/{physio}").status_code == 200
 
 
+def test_google_search_console_verification(client):
+    r = client.get("/google1df5e6ed6658f443.html")
+    assert r.status_code == 200
+    assert r.get_data(as_text=True) == "google-site-verification: google1df5e6ed6658f443.html"
 def test_header_flag_and_footer_founder_contact(client):
     html = client.get("/").get_data(as_text=True)
     assert "images/flag-india.svg" in html
