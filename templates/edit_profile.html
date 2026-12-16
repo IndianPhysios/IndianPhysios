@@ -15,5 +15,6 @@
 <label>Website or professional link<input name="website" value="{{user.website or ''}}" placeholder="https://..."></label>
 <label>Professional bio<textarea id="field-bio" name="bio" placeholder="Tell the community about your professional interests and experience.">{{user.bio or ''}}</textarea></label>
 <label class="check-row"><input type="checkbox" name="feature_on_home" value="1" {% if user.feature_on_home %}checked{% endif %}> <span>Feature my profile on the homepage<small>Your photo, name, qualification, specialization, city, years since passing and age may appear in "Top Physios".{% if feature_missing %} To appear, also add {{ feature_missing | join(', ') }}.{% endif %}</small></span></label>
+<label class="check-row"><input type="checkbox" name="email_digest" value="1" {% if user.email_digest is none or user.email_digest %}checked{% endif %}> <span>Send me the weekly email digest<small>One short email every Monday with new physios and job posts on Indian Physios.</small></span></label>
 <button class="btn">Save Profile</button> <a class="btn ghost" href="{{url_for('profile',user_id=user.id)}}">Cancel</a>
 </form></div>{% endblock %}

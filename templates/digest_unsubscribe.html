@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Weekly email digest · Indian Physios{% endblock %}
+{% block content %}
+<div class="formbox narrow">
+    <h1>Weekly email digest</h1>
+    {% if not user %}
+        <p class="muted">This link is not valid any more. You can change your email settings from <a href="{{ url_for('edit_profile') }}">Edit Profile</a> after logging in.</p>
+    {% elif user.email_digest %}
+        <p>The weekly digest is going to <strong>{{ masked_email }}</strong>.</p>
+        <p class="muted">Every Monday we send one short email with new physios and job posts. Stop it any time.</p>
+        <form method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="action" value="off">
+            <button class="btn" type="submit">Unsubscribe from the weekly digest</button>
+        </form>
+    {% else %}
+        <p>You're unsubscribed. <strong>{{ masked_email }}</strong> won't get the weekly digest.</p>
+        <p class="muted">Account emails, like password resets, still arrive as usual.</p>
+        <form method="post">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="action" value="on">
+            <button class="btn ghost" type="submit">Turn the weekly digest back on</button>
+        </form>
+    {% endif %}
+    <p class="muted"><a href="{{ url_for('home') }}">Go to Indian Physios</a></p>
+</div>
+{% endblock %}
