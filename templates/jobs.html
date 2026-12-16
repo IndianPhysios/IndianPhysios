@@ -14,7 +14,7 @@
 
 <form class="ux-searchbar" method="get" role="search">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg>
-    <input name="q" value="{{ q or '' }}" placeholder="Search by title, clinic or city" aria-label="Search jobs">
+    <input name="q" value="{{ q or '' }}" placeholder="Search by title, clinic, city or state" aria-label="Search jobs">
     {% if q %}<a class="ux-clear" href="{{ url_for('jobs') }}">Clear</a>{% endif %}
     <button class="btn" type="submit">Search</button>
 </form>
@@ -30,10 +30,24 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <div class="ux-grid-2">
             <label>Job title<input name="title" maxlength="200" placeholder="e.g. Senior Physiotherapist" required></label>
-            <label>Clinic / hospital / organisation<input name="organization" placeholder="e.g. Move Well Clinic" required></label>
+            <label>Clinic / hospital name<input name="organization" maxlength="200" placeholder="e.g. Move Well Clinic" required></label>
         </div>
-        <label>City<input name="city" placeholder="e.g. Ahmedabad" required></label>
-        <label>Job details<textarea name="description" maxlength="5000" placeholder="Role, experience needed, timings, salary range and how to apply" required></textarea></label>
+        <div class="ux-grid-2">
+            <label>City<input name="city" maxlength="120" placeholder="e.g. Ahmedabad" required></label>
+            <label>State
+                <select name="state" required>
+                    <option value="">Choose state</option>
+                    {% for st in states %}<option value="{{ st }}" {% if me and me.state == st %}selected{% endif %}>{{ st }}</option>{% endfor %}
+                </select>
+            </label>
+        </div>
+        <label>Salary range <span class="ux-optional">(optional)</span><input name="salary" maxlength="100" placeholder="e.g. ₹25,000 – ₹35,000 per month"></label>
+        <label>Job details<textarea name="description" maxlength="5000" placeholder="Role, experience needed, timings and how to apply" required></textarea></label>
+        <p class="ux-hint">How should applicants reach you? Add a phone number, an email, or both. Only signed-in members can see them.</p>
+        <div class="ux-grid-2">
+            <label>Phone / WhatsApp<input name="contact_phone" type="tel" maxlength="20" placeholder="e.g. 98765 43210" value="{{ me.phone if me and me.phone else '' }}"></label>
+            <label>Email<input name="contact_email" type="email" maxlength="200" placeholder="e.g. hr@movewell.in" value="{{ me.email if me else '' }}"></label>
+        </div>
         <div class="ux-form-actions"><button class="btn" type="submit">Post job</button></div>
     </form>
 </details>
@@ -50,8 +64,9 @@
                 <h2 class="ux-card-title">{{ j.title }}</h2>
                 <p class="ux-job-org">{{ j.organization }}</p>
                 <div class="ux-chips">
-                    <span class="ux-chip">📍 {{ j.city }}</span>
-                    <span class="ux-chip ux-chip-muted">Posted {{ j.created_at|ago }}</span>
+                    <span class="ux-chip">📍 {{ j.city }}{% if j.state %}, {{ j.state }}{% endif %}</span>
+                    {% if j.salary %}<span class="ux-chip ux-chip-ok">{{ j.salary }}</span>{% endif %}
+                    <span class="ux-chip ux-chip-muted" title="{{ j.created_at|nicedate }}">Posted {{ j.created_at|nicedate }}</span>
                 </div>
             </div>
             {% if current_user and current_user.id != j.user_id %}{{ ui.report('job', j.id) }}{% endif %}
@@ -59,7 +74,27 @@
         <p class="ux-body">{{ j.description }}</p>
         <div class="ux-card-foot">
             <span class="ux-meta">Posted by <a href="{{ url_for('profile', user_id=j.user_id) }}">{{ j.name }}</a></span>
-            {% if current_user and current_user.id != j.user_id %}
+            {% if current_user and current_user.id == j.user_id %}
+            <form method="post" action="{{ url_for('delete_job', job_id=j.id) }}" class="ux-job-remove">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button class="btn small ghost" type="submit">Remove job</button>
+            </form>
+            {% elif j.contact_phone or j.contact_email %}
+            <details class="ux-apply">
+                <summary class="btn small">Apply / Contact</summary>
+                <div class="ux-apply-box">
+                    <p class="ux-apply-title">Contact {{ j.organization }}</p>
+                    {% if j.contact_phone %}
+                    {{ ui.whatsapp_button(job_apply_text(j), label="Apply on WhatsApp", number=job_whatsapp_number(j.contact_phone)) }}
+                    <a class="ux-apply-line" href="tel:{{ j.contact_phone|replace(' ', '') }}">📞 {{ j.contact_phone }}</a>
+                    {% endif %}
+                    {% if j.contact_email %}
+                    <a class="ux-apply-line" href="mailto:{{ j.contact_email }}?subject={{ ('Application: ' ~ j.title)|urlencode }}">✉️ {{ j.contact_email }}</a>
+                    {% endif %}
+                    <p class="ux-hint">Mention that you found this job on Indian Physios.</p>
+                </div>
+            </details>
+            {% else %}
             <a class="btn small ghost" href="{{ url_for('profile', user_id=j.user_id) }}">Contact poster</a>
             {% endif %}
         </div>
