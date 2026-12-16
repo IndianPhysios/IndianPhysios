@@ -293,3 +293,9 @@ def test_owner_and_staff_hidden_from_patient_search(appmod, client):
     assert client.get(f"/public-physio/{mod_id}").status_code == 404
     assert client.get(f"/patient-message/{owner}").status_code == 404
     assert client.get(f"/public-physio/{physio}").status_code == 200
+
+
+def test_google_search_console_verification(client):
+    r = client.get("/google1df5e6ed6658f443.html")
+    assert r.status_code == 200
+    assert r.get_data(as_text=True) == "google-site-verification: google1df5e6ed6658f443.html"

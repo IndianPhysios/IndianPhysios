@@ -1378,6 +1378,11 @@ def robots_txt():
     body = "User-agent: *\nDisallow: /admin\nDisallow: /staff/\nDisallow: /media/\nDisallow: /patient-message/\nSitemap: " + base + "/sitemap.xml\n"
     return app.response_class(body, mimetype="text/plain")
 
+@app.route("/google1df5e6ed6658f443.html")
+def google_site_verification():
+    # Google Search Console ownership check for indianphysios.onrender.com
+    return app.response_class("google-site-verification: google1df5e6ed6658f443.html", mimetype="text/html")
+
 @app.route("/sitemap.xml")
 def sitemap_xml():
     base = APP_BASE_URL or request.host_url.rstrip("/")
