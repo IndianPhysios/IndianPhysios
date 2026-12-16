@@ -1386,3 +1386,36 @@ def test_iphone_touch_icon_requests_are_served(client):
     for path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/apple-touch-icon-240x240-precomposed.png"):
         r = client.get(path)
         assert r.status_code == 200 and r.mimetype == "image/png"
+
+
+def test_db_uses_new_pool_when_old_one_was_just_closed(appmod, monkeypatch):
+    if appmod.ConnectionPool is None:
+        pytest.skip("psycopg_pool not installed")
+
+    class Closed:
+        def getconn(self): raise appmod.PoolClosed("the pool is closed")
+
+    class Fresh:
+        def getconn(self): return object()
+
+    pools = [Closed(), Fresh()]
+    monkeypatch.setattr(appmod, "DATABASE_URL", "postgresql://example/db")
+    monkeypatch.setattr(appmod, "_postgres_pool", lambda: pools.pop(0))
+    with appmod.app.test_request_context("/"):
+        adapter = appmod.db()
+        assert adapter.pool.__class__.__name__ == "Fresh"
+        appmod._forget_checkout(adapter.conn)
+
+
+def test_pool_report_names_who_holds_connections(appmod, monkeypatch):
+    logged = []
+    monkeypatch.setattr(appmod.app.logger, "error", lambda msg, *a: logged.append(msg % a if a else msg))
+    monkeypatch.setattr(appmod, "_last_pool_report", [0.0])
+    conn = object()
+    with appmod.app.test_request_context("/find-physio"):
+        appmod._note_checkout(conn)
+    appmod._report_pool_state(None)
+    assert logged and "GET /find-physio" in logged[0] and "1 pooled connection" in logged[0]
+    appmod._report_pool_state(None)  # a second report so soon is skipped
+    assert len(logged) == 1
+    appmod._forget_checkout(conn)

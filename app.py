@@ -48,10 +48,10 @@ except ImportError:
     dict_row = None
     UniqueViolation = PGIntegrityError = ()
 try:
-    from psycopg_pool import ConnectionPool, PoolTimeout
+    from psycopg_pool import ConnectionPool, PoolTimeout, PoolClosed
 except ImportError:
     ConnectionPool = None
-    PoolTimeout = ()
+    PoolTimeout = PoolClosed = ()
 
 # A query that never gets an answer must not hold its connection forever.
 # Supabase's pooler can keep a connection's network link alive after the database side of it has
@@ -175,11 +175,13 @@ class DBAdapter:
     def _swap_broken_connection(self):
         if not self.conn.broken and self.conn.pgconn.status == psycopg.pq.ConnStatus.OK:
             return False  # an ordinary error on a working connection: don't repeat it
+        _forget_checkout(self.conn)
         try: self.pool.putconn(self.conn)  # the pool throws a broken connection away and opens a new one
         except Exception: pass
         try:
             self.conn = self.pool.getconn()
-        except PoolTimeout:
+            _note_checkout(self.conn)
+        except (PoolTimeout, PoolClosed):
             self.conn, self.pool = _direct_connection(), None
         return True
     def executescript(self, script):
@@ -216,6 +218,7 @@ class DBAdapter:
             try: self.rollback()
             except Exception: pass
             _last_used[id(self.conn)] = time.monotonic()
+            _forget_checkout(self.conn)
             # A connection that broke (for example one the watchdog cut) is thrown away by the
             # pool and replaced; a working one is reused.
             self.pool.putconn(self.conn)
@@ -315,6 +318,45 @@ def _direct_connection():
     # A plain connection outside the pool, as the site used before the pool was added.
     return psycopg.connect(_postgres_url(), row_factory=dict_row, prepare_threshold=None, **_PG_CONNECT_KWARGS)
 
+# Which pooled connections are checked out right now, by whom and since when. When the pool runs
+# dry this is written to the log, together with what the pool's own threads are doing, so the
+# cause shows up in Render's logs instead of having to be guessed.
+_checked_out = {}
+_checked_out_lock = threading.Lock()
+_last_pool_report = [0.0]
+POOL_REPORT_GAP = 300  # seconds between two reports
+
+def _note_checkout(conn):
+    try: where = f"{request.method} {request.path}"
+    except RuntimeError: where = "outside a request"
+    with _checked_out_lock:
+        _checked_out[id(conn)] = (time.monotonic(), threading.current_thread().name, where)
+
+def _forget_checkout(conn):
+    with _checked_out_lock:
+        _checked_out.pop(id(conn), None)
+
+def _report_pool_state(pool):
+    now = time.monotonic()
+    with _checked_out_lock:
+        if now - _last_pool_report[0] < POOL_REPORT_GAP:
+            return
+        _last_pool_report[0] = now
+        held = list(_checked_out.values())
+    import sys, traceback
+    lines = [f"Pool report: {len(held)} pooled connection(s) checked out."]
+    holders = set()
+    for since, thread, where in sorted(held):
+        lines.append(f"  held {now - since:.0f}s by thread {thread} for {where}")
+        holders.add(thread)
+    frames = sys._current_frames()
+    for t in threading.enumerate():
+        if t.name.startswith(("pool-", "db-")) or t.name in holders:
+            frame = frames.get(t.ident)
+            stack = "".join(traceback.format_stack(frame, limit=8)) if frame else "  (no frame)\n"
+            lines.append(f"Thread {t.name}:\n{stack}")
+    app.logger.error("\n".join(lines))
+
 def _track(adapter):
     # Connections a request forgets to close are returned when the request ends.
     try:
@@ -331,13 +373,26 @@ def db():
             pool = _postgres_pool()
             try:
                 conn = pool.getconn()
+            except PoolClosed:
+                # Another request replaced this pool a moment ago (see _note_pool_timeout):
+                # use the new one, or a direct connection if that isn't ready either.
+                try:
+                    pool = _postgres_pool()
+                    conn = pool.getconn()
+                except (PoolTimeout, PoolClosed):
+                    return _track(DBAdapter(_direct_connection(), True))
+                _note_checkout(conn)
+                return _track(DBAdapter(conn, True, pool))
             except PoolTimeout:
                 # Never let a drained pool take the whole site down: log what the pool looks like,
                 # then serve this request with its own connection.
                 app.logger.error("Database pool exhausted, using a direct connection. Pool stats: %s", pool.get_stats())
+                try: _report_pool_state(pool)
+                except Exception: app.logger.exception("Could not write the pool report")
                 _note_pool_timeout(pool)
             else:
                 _note_pool_success(pool)
+                _note_checkout(conn)
                 return _track(DBAdapter(conn, True, pool))
         return _track(DBAdapter(_direct_connection(), True))
     c = sqlite3.connect(DB)
