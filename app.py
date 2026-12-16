@@ -1,4 +1,5 @@
 import os, re, random, secrets, sqlite3, smtplib, json, time, threading, urllib.request, urllib.error
+import click
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -222,6 +223,8 @@ def init_db():
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS mpt_year INTEGER")
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_year INTEGER")
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS feature_on_home INTEGER NOT NULL DEFAULT 0")
+        c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email_digest INTEGER NOT NULL DEFAULT 1")
+        c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS digest_sent_at TEXT")
         for col in JOB_EXTRA_COLUMNS:
             c.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {col} TEXT")
     else:
@@ -242,7 +245,7 @@ def init_db():
         if "role" not in cols:
             c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
 
-        for col, definition in [("bio","TEXT"),("clinic","TEXT"),("experience","TEXT"),("education","TEXT"),("website","TEXT"),("photo","TEXT"),("photo_data","BLOB"),("photo_mime","TEXT"),("pincode","TEXT"),("disabled","INTEGER DEFAULT 0"),("graduation_year","INTEGER"),("feature_on_home","INTEGER NOT NULL DEFAULT 0"),("mpt_year","INTEGER"),("birth_year","INTEGER")]:
+        for col, definition in [("bio","TEXT"),("clinic","TEXT"),("experience","TEXT"),("education","TEXT"),("website","TEXT"),("photo","TEXT"),("photo_data","BLOB"),("photo_mime","TEXT"),("pincode","TEXT"),("disabled","INTEGER DEFAULT 0"),("graduation_year","INTEGER"),("feature_on_home","INTEGER NOT NULL DEFAULT 0"),("mpt_year","INTEGER"),("birth_year","INTEGER"),("email_digest","INTEGER NOT NULL DEFAULT 1"),("digest_sent_at","TEXT")]:
             if col not in cols: c.execute(f"ALTER TABLE users ADD COLUMN {col} {definition}")
         hv_cols = {r["name"] for r in c.execute("PRAGMA table_info(home_visits)").fetchall()}
         if "pincode" not in hv_cols: c.execute("ALTER TABLE home_visits ADD COLUMN pincode TEXT NOT NULL DEFAULT ''")
@@ -510,7 +513,9 @@ def csrf_value():
 
 @app.before_request
 def security_checks():
-    if request.method == "POST":
+    # /cron/ endpoints are called by a scheduler with a secret token instead of a browser session.
+    # /email/unsubscribe/ is authorised by its signed token, so mail apps can use one-click unsubscribe.
+    if request.method == "POST" and not request.path.startswith(("/cron/", "/email/unsubscribe/")):
         token = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token")
         expected = session.get("csrf", "")
         if not token or not secrets.compare_digest(token, expected):
@@ -653,7 +658,7 @@ def admin_email():
 # Every users column except photo_data. Photos can be 2 MB and are only needed by the photo route.
 USER_COLUMNS = ("id,name,email,password_hash,phone,qualification,specialization,state,city,pincode,registration_no,"
                 "verified_email,verified_physio,disabled,photo,photo_mime,bio,clinic,experience,education,website,created_at,"
-                "role,graduation_year,mpt_year,birth_year,feature_on_home")
+                "role,graduation_year,mpt_year,birth_year,feature_on_home,email_digest")
 USER_COLUMNS_Q = ",".join("users." + col for col in USER_COLUMNS.split(","))
 
 def current_user():
@@ -703,7 +708,7 @@ def audit_admin(action, target_user_id=None, details=""):
     c.commit()
     c.close()
 
-def send_email(to, subject, body):
+def send_email(to, subject, body, html=None, headers=None):
     # Prefer Brevo's HTTPS API in production. This works on Render Free,
     # where outbound SMTP ports are restricted.
     brevo_key = os.environ.get("BREVO_API_KEY", "").strip()
@@ -716,6 +721,8 @@ def send_email(to, subject, body):
             "to": [{"email": to}],
             "subject": subject,
             "textContent": body,
+            **({"htmlContent": html} if html else {}),
+            **({"headers": headers} if headers else {}),
         }).encode("utf-8")
         req = urllib.request.Request(
             "https://api.brevo.com/v3/smtp/email",
@@ -742,6 +749,8 @@ def send_email(to, subject, body):
     host=os.environ.get("SMTP_HOST"); port=int(os.environ.get("SMTP_PORT","587")); user=os.environ.get("SMTP_USERNAME"); password=os.environ.get("SMTP_PASSWORD"); sender=os.environ.get("SMTP_FROM") or user
     if all([host,user,password,sender]):
         msg=EmailMessage(); msg["From"]=sender; msg["To"]=to; msg["Subject"]=subject; msg.set_content(body)
+        for key, value in (headers or {}).items(): msg[key]=value
+        if html: msg.add_alternative(html, subtype="html")
         with smtplib.SMTP(host,port,timeout=20) as s:
             s.starttls(); s.login(user,password); s.send_message(msg)
         return True
@@ -994,7 +1003,8 @@ def edit_profile():
         years,year_error=read_year_fields(request.form)
         if year_error: flash(year_error,"error"); return redirect(url_for("edit_profile"))
         feature_on_home=1 if request.form.get("feature_on_home") else 0
-        c=db(); c.execute("UPDATE users SET name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=COALESCE(?,photo_data),photo_mime=?,graduation_year=?,mpt_year=?,birth_year=?,feature_on_home=? WHERE id=?",(clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,u["id"])); c.commit(); c.close()
+        email_digest=1 if request.form.get("email_digest") else 0
+        c=db(); c.execute("UPDATE users SET email_digest=?,name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=COALESCE(?,photo_data),photo_mime=?,graduation_year=?,mpt_year=?,birth_year=?,feature_on_home=? WHERE id=?",(email_digest,clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,u["id"])); c.commit(); c.close()
         was_verified=bool(u["verified_physio"]); verified=sync_verified_badge(u["id"])
         if verified and not was_verified: flash("Profile updated. Your profile is complete, so you now have the Verified badge.","success")
         else: flash("Profile updated successfully.","success")
@@ -2002,6 +2012,189 @@ def resend_verification():
         flash("If that account exists and is not verified yet, a new verification link has been sent.", "success")
         return redirect(url_for("login"))
     return render_template("resend_verification.html")
+
+
+# --- Weekly email digest ----------------------------------------------------
+# Every Monday morning a scheduler calls /cron/weekly-digest (or runs `flask --app app send-weekly-digest`)
+# and each verified member who hasn't unsubscribed gets one short email about the past week.
+DIGEST_PUBLIC_URL = "https://indianphysios.onrender.com"
+DIGEST_RESEND_GAP = timedelta(days=6)  # a second call in the same week sends nothing new
+_digest_lock = threading.Lock()
+
+def digest_base_url():
+    # Emails are read long after the request that sent them, so always link to the public address.
+    return APP_BASE_URL or DIGEST_PUBLIC_URL
+
+def digest_max_per_run():
+    # Brevo's free plan allows 300 emails a day, and sign-up emails need some of that.
+    try: return max(1, int(os.environ.get("DIGEST_MAX_PER_RUN", "250")))
+    except ValueError: return 250
+
+def _digest_serializer():
+    from itsdangerous import URLSafeSerializer
+    return URLSafeSerializer(app.secret_key, salt="weekly-digest-unsubscribe")
+
+def digest_unsubscribe_token(user_id):
+    return _digest_serializer().dumps(int(user_id))
+
+def digest_user_from_token(token):
+    from itsdangerous import BadSignature
+    try: uid = int(_digest_serializer().loads(token))
+    except (BadSignature, ValueError, TypeError): return None
+    c = db(); u = c.execute("SELECT id,name,email,email_digest FROM users WHERE id=?", (uid,)).fetchone(); c.close()
+    return dict(u) if u else None
+
+def mask_email(email):
+    name, _, domain = (email or "").partition("@")
+    return (name[:2] + "•••@" + domain) if domain else ""
+
+def digest_week_stats(since=None):
+    since = since or (datetime.utcnow() - timedelta(days=7))
+    since_s = since.isoformat(timespec="seconds")
+    staff = admin_email()
+    c = db()
+    try:
+        members = c.execute(
+            "SELECT city FROM users WHERE created_at>=? AND verified_email=1 AND COALESCE(disabled,0)=0 "
+            "AND COALESCE(role,'user')='user' AND LOWER(email)<>?", (since_s, staff)).fetchall()
+        jobs = c.execute(
+            "SELECT jobs.title, jobs.organization, jobs.city FROM jobs LEFT JOIN content_moderation cm "
+            "ON cm.content_type='job' AND cm.content_id=jobs.id WHERE jobs.created_at>=? "
+            "AND COALESCE(cm.status,'visible')='visible' ORDER BY jobs.id DESC", (since_s,)).fetchall()
+    finally:
+        c.close()
+    # Show where new members are from, never who they are: being named needs their consent.
+    counts = {}
+    for row in members:
+        city = (row["city"] or "").strip().title()
+        if city: counts[city] = counts.get(city, 0) + 1
+    top = sorted(counts, key=lambda k: (-counts[k], k))[:4]
+    if len(top) > 1: cities = ", ".join(top[:-1]) + " and " + top[-1]
+    else: cities = top[0] if top else ""
+    return {"since": since, "new_physios": len(members), "cities": cities,
+            "jobs": [dict(j) for j in jobs[:5]], "jobs_total": len(jobs)}
+
+def digest_subject(stats):
+    parts = []
+    if stats["new_physios"]: parts.append(f"{stats['new_physios']} new physio{'' if stats['new_physios']==1 else 's'}")
+    if stats["jobs_total"]: parts.append(f"{stats['jobs_total']} new job{'' if stats['jobs_total']==1 else 's'}")
+    return "Your week on Indian Physios" + (": " + " and ".join(parts) if parts else "")
+
+def build_digest_email(user, stats):
+    base = digest_base_url()
+    first_name = (user.get("name") or "there").split()[0]
+    end = datetime.utcnow() + timedelta(hours=5, minutes=30)
+    start = stats["since"] + timedelta(hours=5, minutes=30)
+    week_label = f"{start.day} {start:%b} – {end.day} {end:%b %Y}"
+    n, j = stats["new_physios"], stats["jobs_total"]
+    if n or j:
+        intro = "Here's what happened in the Indian Physios community this week."
+    else:
+        intro = "It was a quiet week. A complete profile and a quick share with colleagues help the community grow."
+    unsubscribe_url = f"{base}/email/unsubscribe/{digest_unsubscribe_token(user['id'])}"
+    ctx = {"first_name": first_name, "week_label": week_label, "intro": intro, "new_physios": n,
+           "cities": stats["cities"], "jobs": stats["jobs"], "jobs_total": j,
+           "home_url": f"{base}/", "jobs_url": f"{base}/jobs", "cta_url": f"{base}/jobs" if j else f"{base}/dashboard",
+           "cta_label": "See the new jobs" if j else "Visit Indian Physios",
+           "invite_url": f"{base}/register?ref={user['id']}", "unsubscribe_url": unsubscribe_url,
+           "subject": digest_subject(stats),
+           "preheader": f"{n} new physio{'' if n==1 else 's'} and {j} new job{'' if j==1 else 's'} this week."}
+    html = app.jinja_env.get_template("email/weekly_digest.html").render(**ctx)
+    lines = [f"Hi {first_name},", "", intro, "",
+             f"New physios joined: {n}" + (f" (from {stats['cities']})" if stats["cities"] else ""),
+             f"New job posts: {j}"]
+    for job in stats["jobs"]: lines.append(f"  - {job['title']}, {job['organization']}, {job['city']}")
+    lines += ["", f"{ctx['cta_label']}: {ctx['cta_url']}", "",
+              f"Unsubscribe from the weekly digest: {unsubscribe_url}"]
+    headers = {"List-Unsubscribe": f"<{unsubscribe_url}>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+    return ctx["subject"], "\n".join(lines), html, headers
+
+def send_weekly_digest(dry_run=False, only_email=None, limit=None):
+    """Send this week's digest. Returns a summary dict. only_email sends a test to one account
+    and does not count as that member's weekly email."""
+    if not _digest_lock.acquire(blocking=False):
+        return {"status": "already_running"}
+    try:
+        stats = digest_week_stats()
+        cutoff = (datetime.utcnow() - DIGEST_RESEND_GAP).isoformat(timespec="seconds")
+        c = db()
+        if only_email:
+            rows = c.execute("SELECT id,name,email FROM users WHERE LOWER(email)=?", (only_email.strip().lower(),)).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT id,name,email FROM users WHERE verified_email=1 AND COALESCE(disabled,0)=0 "
+                "AND COALESCE(email_digest,1)=1 AND (digest_sent_at IS NULL OR digest_sent_at<?) ORDER BY id",
+                (cutoff,)).fetchall()
+        c.close()
+        rows = [dict(r) for r in rows]
+        cap = limit or digest_max_per_run()
+        batch, left_over = rows[:cap], max(0, len(rows) - cap)
+        summary = {"status": "dry_run" if dry_run else "done", "subject": digest_subject(stats),
+                   "new_physios": stats["new_physios"], "new_jobs": stats["jobs_total"],
+                   "recipients": len(batch), "deferred": left_over, "sent": 0, "failed": 0}
+        if dry_run:
+            return summary
+        for user in batch:
+            subject, text, html, headers = build_digest_email(user, stats)
+            try:
+                send_email(user["email"], subject, text, html=html, headers=headers)
+            except Exception:
+                summary["failed"] += 1
+                app.logger.exception("Weekly digest failed for user %s", user["id"])
+                continue
+            summary["sent"] += 1
+            if not only_email:
+                c = db(); c.execute("UPDATE users SET digest_sent_at=? WHERE id=?", (now(), user["id"])); c.commit(); c.close()
+            time.sleep(0.2)  # stay well under Brevo's rate limits
+        app.logger.warning("Weekly digest: %s", summary)
+        return summary
+    finally:
+        _digest_lock.release()
+
+@app.cli.command("send-weekly-digest")
+@click.option("--dry-run", is_flag=True, help="Count recipients and this week's numbers without sending.")
+@click.option("--to", "to", default=None, help="Send a test to this one account's email only.")
+def send_weekly_digest_command(dry_run, to):
+    """Send the weekly email digest to every verified member who hasn't unsubscribed."""
+    click.echo(json.dumps(send_weekly_digest(dry_run=dry_run, only_email=to)))
+
+@app.route("/cron/weekly-digest", methods=["GET", "POST"])
+def cron_weekly_digest():
+    secret_value = os.environ.get("CRON_SECRET", "").strip()
+    if not secret_value:
+        abort(404)
+    auth = request.headers.get("Authorization", "")
+    given = auth[7:].strip() if auth.lower().startswith("bearer ") else (request.headers.get("X-Cron-Token") or request.args.get("token") or "")
+    if not given or not secrets.compare_digest(given.encode(), secret_value.encode()):
+        abort(403)
+    dry_run = request.args.get("dry_run") == "1"
+    only_email = request.args.get("to") or None
+    if dry_run or only_email or request.args.get("wait") == "1":
+        return jsonify(send_weekly_digest(dry_run=dry_run, only_email=only_email))
+    if request.method != "POST":
+        return jsonify({"error": "Use POST to send the digest, or add ?dry_run=1 to preview."}), 405
+    # Sending can take longer than a web request may run, so it carries on in the background.
+    run_in_background(send_weekly_digest)
+    return jsonify({"status": "started"}), 202
+
+@app.route("/email/unsubscribe/<token>", methods=["GET", "POST"])
+def digest_unsubscribe(token):
+    user = digest_user_from_token(token)
+    if request.method == "POST" and user:
+        # Mail apps send "List-Unsubscribe=One-Click"; the page's own buttons send action=off/on.
+        turn_on = request.form.get("action") == "on"
+        c = db(); c.execute("UPDATE users SET email_digest=? WHERE id=?", (1 if turn_on else 0, user["id"])); c.commit(); c.close()
+        if request.form.get("List-Unsubscribe") == "One-Click":
+            return "", 200
+        flash("The weekly digest is back on." if turn_on else "You've been unsubscribed from the weekly digest.", "success")
+        return redirect(url_for("digest_unsubscribe", token=token))
+    return render_template("digest_unsubscribe.html", user=user, masked_email=mask_email(user["email"]) if user else ""), (200 if user else 404)
+
+@app.route("/admin/digest-preview")
+def admin_digest_preview():
+    require_admin()
+    _, _, html, _ = build_digest_email(current_user(), digest_week_stats())
+    return html
 
 @app.route("/favicon.ico")
 def favicon():

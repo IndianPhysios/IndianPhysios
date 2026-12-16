@@ -1,0 +1,34 @@
+# Sends the weekly email digest every Monday at 9:00 AM IST (03:30 UTC).
+# Needs one repository secret, CRON_SECRET, with the same value as CRON_SECRET on Render.
+# Until that secret exists this workflow does nothing.
+name: Weekly email digest
+
+on:
+  schedule:
+    - cron: "30 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only count recipients, send nothing"
+        type: boolean
+        default: true
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the site's digest endpoint
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          SITE_URL: ${{ vars.SITE_URL || 'https://indianphysios.onrender.com' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "CRON_SECRET is not set, so the digest is not sent."
+            exit 0
+          fi
+          query=""
+          if [ "$DRY_RUN" = "true" ]; then query="?dry_run=1"; fi
+          curl --fail-with-body --silent --show-error --max-time 60 --retry 3 --retry-all-errors \
+            -X POST -H "Authorization: Bearer $CRON_SECRET" "$SITE_URL/cron/weekly-digest$query"
