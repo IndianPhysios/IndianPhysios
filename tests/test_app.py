@@ -935,3 +935,34 @@ def test_instagram_share_next_to_whatsapp(appmod, client):
     assert "Invite on Instagram" in dash and f"/register?ref={uid}" in dash.split("Invite on Instagram")[0].rsplit("data-ig-share=", 1)[1]
     own = client.get(f"/profile/{uid}").get_data(as_text=True)
     assert "data-ig-share=" in own
+
+
+def test_db_falls_back_to_direct_connection_when_pool_is_exhausted(appmod, monkeypatch):
+    # A drained pool must not take the whole site down (Dec 16 outage).
+    if appmod.ConnectionPool is None or appmod.psycopg is None:
+        pytest.skip("psycopg_pool not installed")
+
+    class DrainedPool:
+        def getconn(self):
+            raise appmod.PoolTimeout("couldn't get a connection after 10.00 sec")
+        def get_stats(self):
+            return {"pool_size": 10, "pool_available": 0}
+
+    class FakeConn:
+        closed = False
+        def close(self):
+            self.closed = True
+
+    conn = FakeConn()
+    monkeypatch.setattr(appmod, "DATABASE_URL", "postgresql://example/db")
+    monkeypatch.setattr(appmod, "_postgres_pool", lambda: DrainedPool())
+    monkeypatch.setattr(appmod, "_direct_connection", lambda: conn)
+    with appmod.app.test_request_context("/"):
+        c = appmod.db()
+        assert c.conn is conn and c.pool is None
+    assert conn.closed  # returned (closed) when the request ends
+
+
+def test_postgres_connections_have_network_timeouts(appmod):
+    kw = appmod._PG_CONNECT_KWARGS
+    assert kw["connect_timeout"] > 0 and kw["keepalives"] == 1 and kw["tcp_user_timeout"] > 0

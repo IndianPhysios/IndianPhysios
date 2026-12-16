@@ -47,9 +47,10 @@ except ImportError:
     dict_row = None
     UniqueViolation = PGIntegrityError = ()
 try:
-    from psycopg_pool import ConnectionPool
+    from psycopg_pool import ConnectionPool, PoolTimeout
 except ImportError:
     ConnectionPool = None
+    PoolTimeout = ()
 
 class CursorAdapter:
     def __init__(self, cursor, postgres=False):
@@ -131,22 +132,45 @@ def _check_connection(conn):
 def _configure_connection(conn):
     conn.autocommit = True
 
+# Without these, a connection whose network link silently dies (common after the site sits idle
+# for an hour or two) makes the next query, health check or reconnect wait forever. The stuck
+# connections are never returned, the pool runs dry and every page fails with PoolTimeout.
+# These make libpq give up on a dead link within about half a minute instead.
+_PG_CONNECT_KWARGS = {
+    "connect_timeout": 10,
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+    "tcp_user_timeout": 30000,  # milliseconds
+}
+
+def _postgres_url():
+    return DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
 def _postgres_pool():
     global _pg_pool
     if _pg_pool is None:
-        url = DATABASE_URL.replace("postgres://", "postgresql://", 1)
         _pg_pool = ConnectionPool(
-            url,
+            _postgres_url(),
             min_size=int(os.environ.get("DB_POOL_MIN", "2")),
             max_size=int(os.environ.get("DB_POOL_MAX", "10")),
-            max_idle=300,
+            # Recycle connections often, so none sits idle long enough to be silently dropped.
+            max_idle=120,
+            max_lifetime=900,
+            timeout=float(os.environ.get("DB_POOL_TIMEOUT", "10")),
+            num_workers=3,
             # prepare_threshold=None: Supabase's transaction pooler does not support prepared statements.
-            kwargs={"row_factory": dict_row, "prepare_threshold": None},
+            kwargs={"row_factory": dict_row, "prepare_threshold": None, **_PG_CONNECT_KWARGS},
             configure=_configure_connection,
             check=_check_connection,
             open=True,
         )
     return _pg_pool
+
+def _direct_connection():
+    # A plain connection outside the pool, as the site used before the pool was added.
+    return psycopg.connect(_postgres_url(), row_factory=dict_row, prepare_threshold=None, **_PG_CONNECT_KWARGS)
 
 def _track(adapter):
     # Connections a request forgets to close are returned when the request ends.
@@ -162,9 +186,13 @@ def db():
             raise RuntimeError("PostgreSQL is configured but psycopg is not installed.")
         if ConnectionPool is not None:
             pool = _postgres_pool()
-            return _track(DBAdapter(pool.getconn(), True, pool))
-        url = DATABASE_URL.replace("postgres://", "postgresql://", 1)
-        return DBAdapter(psycopg.connect(url, row_factory=dict_row), True)
+            try:
+                return _track(DBAdapter(pool.getconn(), True, pool))
+            except PoolTimeout:
+                # Never let a drained pool take the whole site down: log what the pool looks like,
+                # then serve this request with its own connection.
+                app.logger.error("Database pool exhausted, using a direct connection. Pool stats: %s", pool.get_stats())
+        return _track(DBAdapter(_direct_connection(), True))
     c = sqlite3.connect(DB)
     c.row_factory = sqlite3.Row
     return DBAdapter(c, False)
