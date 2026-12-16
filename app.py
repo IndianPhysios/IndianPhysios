@@ -199,6 +199,9 @@ def db():
     return DBAdapter(c, False)
 
 
+# Columns added to jobs after launch (all optional text, so old posts keep working).
+JOB_EXTRA_COLUMNS = ("state", "salary", "contact_phone", "contact_email")
+
 def init_db():
     c = db()
     if c.postgres:
@@ -222,6 +225,8 @@ def init_db():
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS feature_on_home INTEGER NOT NULL DEFAULT 0")
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email_digest INTEGER NOT NULL DEFAULT 1")
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS digest_sent_at TEXT")
+        for col in JOB_EXTRA_COLUMNS:
+            c.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {col} TEXT")
     else:
         c.executescript("""
         CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, phone TEXT, qualification TEXT, specialization TEXT, state TEXT, city TEXT, pincode TEXT, registration_no TEXT, verified_email INTEGER DEFAULT 0, verified_physio INTEGER DEFAULT 0, disabled INTEGER DEFAULT 0, photo TEXT, photo_data BLOB, photo_mime TEXT, bio TEXT, clinic TEXT, experience TEXT, education TEXT, website TEXT, created_at TEXT NOT NULL);
@@ -244,6 +249,9 @@ def init_db():
             if col not in cols: c.execute(f"ALTER TABLE users ADD COLUMN {col} {definition}")
         hv_cols = {r["name"] for r in c.execute("PRAGMA table_info(home_visits)").fetchall()}
         if "pincode" not in hv_cols: c.execute("ALTER TABLE home_visits ADD COLUMN pincode TEXT NOT NULL DEFAULT ''")
+        job_cols = {r["name"] for r in c.execute("PRAGMA table_info(jobs)").fetchall()}
+        for col in JOB_EXTRA_COLUMNS:
+            if col not in job_cols: c.execute(f"ALTER TABLE jobs ADD COLUMN {col} TEXT")
     if c.postgres:
         c.execute("""CREATE TABLE IF NOT EXISTS admin_invitations (
             id BIGSERIAL PRIMARY KEY, email TEXT NOT NULL, role TEXT NOT NULL,
@@ -604,9 +612,10 @@ def time_ago(value):
 def site_url(endpoint, **values):
     return (APP_BASE_URL or request.host_url.rstrip("/")) + url_for(endpoint, **values)
 
-def whatsapp_url(text):
-    # wa.me with no number opens WhatsApp's "choose a chat" screen with the text filled in.
-    return "https://wa.me/?text=" + quote(text, safe="")
+def whatsapp_url(text, number=""):
+    # wa.me with no number opens WhatsApp's "choose a chat" screen with the text filled in;
+    # with a number (digits incl. country code) it opens a chat with that person.
+    return f"https://wa.me/{number}?text=" + quote(text, safe="")
 
 def profile_share_text(user, own=False):
     link = site_url("public_physio", user_id=user["id"])
@@ -1665,19 +1674,65 @@ def community():
         return redirect(url_for("community"))
     c=db();posts=c.execute("SELECT posts.*,users.name,users.photo FROM posts JOIN users ON users.id=posts.user_id LEFT JOIN content_moderation cm ON cm.content_type='post' AND cm.content_id=posts.id WHERE COALESCE(cm.status,'visible')='visible' ORDER BY posts.id DESC").fetchall();c.close();return render_template("community.html",posts=posts)
 
+def clean_job_phone(value):
+    """Keeps a phone number readable: digits, spaces, + and -. Returns '' if it has too few digits."""
+    v = re.sub(r"[^0-9+\- ]", "", value or "").strip()[:20]
+    return v if 10 <= len(re.sub(r"\D", "", v)) <= 13 else ""
+
+def job_whatsapp_number(phone):
+    """wa.me needs digits with the country code; a bare 10-digit Indian mobile gets 91 in front."""
+    digits = re.sub(r"\D", "", phone or "")
+    if len(digits) == 11 and digits.startswith("0"): digits = digits[1:]
+    if len(digits) == 10: digits = "91" + digits
+    return digits
+
+def job_apply_text(job):
+    return f"Hi, I saw your job post \"{job['title']}\" at {job['organization']} on Indian Physios and would like to apply."
+
+app.jinja_env.globals.update(job_whatsapp_number=job_whatsapp_number, job_apply_text=job_apply_text)
+
 @app.route("/jobs",methods=["GET","POST"])
 def jobs():
     login_redirect = require_login()
     if login_redirect:
         return login_redirect
+    u=current_user()
     if request.method=="POST":
-        u=current_user()
         if not u:return redirect(url_for("login"))
-        fields=[request.form.get(x,"").strip() for x in ("title","organization","city","description")]
-        if all(fields) and len(fields[0])<=200 and len(fields[3])<=5000:c=db();c.execute("INSERT INTO jobs(user_id,title,organization,city,description,created_at) VALUES(?,?,?,?,?,?)",(u["id"],*fields,now()));c.commit();c.close();flash("Job posted successfully.","success")
-        else:flash("Please complete all job fields.","error")
+        title=clean_text(request.form.get("title",""),200); organization=clean_text(request.form.get("organization",""),200)
+        city=clean_text(request.form.get("city","")); state=normalize_state(request.form.get("state",""))
+        description=request.form.get("description","").strip(); salary=clean_text(request.form.get("salary",""),100)
+        phone_raw=request.form.get("contact_phone","").strip(); phone=clean_job_phone(phone_raw)
+        email=clean_text(request.form.get("contact_email",""),200).lower()
+        if email and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",email): email=""
+        if not (title and organization and city and description) or len(description)>5000:
+            flash("Please fill in the job title, clinic name, city and job details.","error")
+        elif state not in INDIAN_STATES:
+            flash("Please choose the state.","error")
+        elif phone_raw and not phone:
+            flash("Please enter a valid phone number, for example 98765 43210.","error")
+        elif not (phone or email):
+            flash("Please add a phone number or email so applicants can contact you.","error")
+        elif not rate_limit(f"job:{u['id']}",10,86400):
+            flash("You can post up to 10 jobs a day. Please try again tomorrow.","error")
+        else:
+            c=db();c.execute("INSERT INTO jobs(user_id,title,organization,city,state,description,salary,contact_phone,contact_email,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",(u["id"],title,organization,city,state,description,salary,phone,email,now()));c.commit();c.close();flash("Job posted. Physios can now see it on the Jobs page.","success")
         return redirect(url_for("jobs"))
-    q=request.args.get("q","").strip();c=db();like=f"%{q}%";rows=c.execute("SELECT jobs.*,users.name,users.photo FROM jobs JOIN users ON users.id=jobs.user_id LEFT JOIN content_moderation cm ON cm.content_type='job' AND cm.content_id=jobs.id WHERE COALESCE(cm.status,'visible')='visible' AND ((?='') OR jobs.title LIKE ? OR jobs.organization LIKE ? OR jobs.city LIKE ? OR jobs.description LIKE ?) ORDER BY jobs.id DESC",(q,like,like,like,like)).fetchall();c.close();return render_template("jobs.html",jobs=rows,q=q)
+    q=request.args.get("q","").strip();c=db();like=f"%{q}%";rows=c.execute("SELECT jobs.*,users.name,users.photo FROM jobs JOIN users ON users.id=jobs.user_id LEFT JOIN content_moderation cm ON cm.content_type='job' AND cm.content_id=jobs.id WHERE COALESCE(cm.status,'visible')='visible' AND ((?='') OR jobs.title LIKE ? OR jobs.organization LIKE ? OR jobs.city LIKE ? OR COALESCE(jobs.state,'') LIKE ? OR jobs.description LIKE ?) ORDER BY jobs.created_at DESC, jobs.id DESC",(q,like,like,like,like,like)).fetchall();c.close()
+    return render_template("jobs.html",jobs=rows,q=q,states=INDIAN_STATES,me=u)
+
+@app.route("/jobs/<int:job_id>/delete",methods=["POST"])
+def delete_job(job_id):
+    login_redirect = require_login()
+    if login_redirect:
+        return login_redirect
+    u=current_user(); c=db()
+    owned=c.execute("SELECT id FROM jobs WHERE id=? AND user_id=?",(job_id,u["id"])).fetchone()
+    if owned: c.execute("DELETE FROM jobs WHERE id=? AND user_id=?",(job_id,u["id"])); c.commit()
+    c.close()
+    if owned: flash("Job removed.","success")
+    else: flash("You can only remove jobs you posted.","error")
+    return redirect(url_for("jobs"))
 
 @app.route("/home-visits",methods=["GET","POST"])
 def home_visits():
