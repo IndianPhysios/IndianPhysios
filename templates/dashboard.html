@@ -236,7 +236,7 @@
 
                 <div class="dash-avatar">
                     {% if user.photo %}
-                        <img src="{{ url_for('profile_media', user_id=user.id) }}"
+                        <img src="{{ url_for('profile_media', user_id=user.id, size='card') }}"
                              alt="Profile photo">
                     {% else %}
                         {{ user.name[:1].upper() }}

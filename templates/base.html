@@ -74,7 +74,7 @@
             <details class="ux-account">
                 <summary aria-label="Your account">
                     {% if current_user['photo'] %}
-                    <img src="{{ url_for('profile_media', user_id=current_user['id']) }}" alt="" width="34" height="34">
+                    <img src="{{ url_for('profile_media', user_id=current_user['id'], size='sm') }}" alt="" width="34" height="34">
                     {% else %}
                     <span class="ux-avatar ux-avatar-xs">{{ current_user['name']|initials }}</span>
                     {% endif %}
@@ -280,5 +280,23 @@ document.addEventListener("click", function (e) {
   </div>
 </footer>
 
+<script>
+/* Profile photos: if one fails to load (often a dropped download on a phone), try once more,
+   then show the person's initials instead of a broken-image icon. */
+document.addEventListener("error", function (e) {
+    var img = e.target;
+    if (!img || img.tagName !== "IMG" || img.src.indexOf("/media/profile/") === -1) return;
+    if (!img.dataset.retried) {
+        img.dataset.retried = "1";
+        img.src = img.src + (img.src.indexOf("?") === -1 ? "?" : "&") + "retry=1";
+        return;
+    }
+    var ph = document.createElement("span");
+    ph.className = (img.className ? img.className + " " : "") + "photo-fallback";
+    ph.setAttribute("aria-hidden", "true");
+    ph.textContent = img.dataset.initials || "";
+    img.replaceWith(ph);
+}, true);
+</script>
 </body>
 </html>

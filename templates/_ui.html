@@ -1,7 +1,7 @@
 {# Shared UI pieces. Import with: {% import "_ui.html" as ui %} #}
 
 {% macro avatar(user_id, name, photo, size="md") -%}
-{% if photo %}<img class="ux-avatar ux-avatar-{{ size }}" src="{{ url_for('profile_media', user_id=user_id) }}" alt="" loading="lazy">{% else %}<span class="ux-avatar ux-avatar-{{ size }}" aria-hidden="true">{{ name|initials }}</span>{% endif %}
+{% if photo %}<img class="ux-avatar ux-avatar-{{ size }}" src="{{ url_for('profile_media', user_id=user_id, size='sm') }}" alt="" loading="lazy" data-initials="{{ name|initials }}">{% else %}<span class="ux-avatar ux-avatar-{{ size }}" aria-hidden="true">{{ name|initials }}</span>{% endif %}
 {%- endmacro %}
 
 {% macro report(content_type, content_id, label="Report") -%}

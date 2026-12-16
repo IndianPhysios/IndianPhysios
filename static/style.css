@@ -3282,3 +3282,7 @@ h1 .ux-verified-lg, h2 .ux-verified-lg { font-size: 15px; margin-left: 6px; }
     .ux-apply > summary { display: block; text-align: center; }
     .ux-apply-box { position: static; width: auto; margin-top: 10px; box-shadow: none; }
 }
+
+/* Shown in place of a profile photo that could not load (see base.html). */
+.photo-fallback { display: flex; align-items: center; justify-content: center; background: #dfe9fb; color: #1d4ed8; font-weight: 700; }
+.ia-card .photo-fallback { width: 100%; height: 220px; font-size: 56px; }

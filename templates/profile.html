@@ -15,7 +15,7 @@
             <div class="profile-avatar-wrap">
                 {% if user.photo %}
                     <img class="profile-avatar-large"
-                         src="{{url_for('profile_media',user_id=user.id)}}"
+                         src="{{url_for('profile_media',user_id=user.id,size='card')}}"
                          alt="Profile photo">
                 {% else %}
                     <div class="profile-avatar-large avatar-fallback">
