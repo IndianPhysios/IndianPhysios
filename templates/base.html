@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{% block title %}Indian Physios{% endblock %}</title>
 <meta name="description" content="{% block description %}Indian Physios is a free professional network for physiotherapists across India. Patients can find qualified physiotherapists by city, PIN code and specialization.{% endblock %}">
+{% block canonical %}{% endblock %}
+{% block robots %}{% endblock %}
 <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
 <link rel="stylesheet" href="{{ url_for('static',filename='style.css') }}">
 <link rel="manifest" href="{{ url_for('web_manifest') }}">
@@ -17,6 +19,7 @@
 <meta property="og:title" content="{% block og_title %}Indian Physios · India's physiotherapy community{% endblock %}">
 <meta property="og:description" content="{% block og_description %}A free professional network for physiotherapists across India. Patients can find qualified physiotherapists by city and PIN code.{% endblock %}">
 <meta property="og:image" content="{% block og_image %}{{ site_url('static', filename='images/home-hero.jpg') }}{% endblock %}">
+{% block head_extra %}{% endblock %}
 </head>
 
 <body class="{% if current_user %}ux-signed-in{% endif %}">
@@ -253,6 +256,14 @@ document.addEventListener("click", function (e) {
       <a href="{{url_for('home')}}">Home</a>
       <a href="{{url_for('privacy')}}">Privacy Policy</a>
       <a href="{{url_for('terms')}}">Terms of Use</a>
+    </div>
+
+    <div class="footer-links footer-cities">
+      <h4>Physiotherapists by City</h4>
+      <div class="footer-city-grid">
+        {% for c in seo_cities %}<a href="{{ url_for('city_page', slug=c.slug) }}">{{ c.name }}</a>{% endfor %}
+      </div>
+      <a class="footer-city-all" href="{{ url_for('browse_cities') }}">All cities →</a>
     </div>
 
     <div class="footer-contact">
