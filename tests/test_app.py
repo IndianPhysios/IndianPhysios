@@ -1424,3 +1424,10 @@ def test_public_profile_has_sticky_message_button_for_patients_only(appmod, clie
     login_as(client, other)
     html = client.get(f"/public-physio/{uid}").get_data(as_text=True)
     assert 'class="ux-sticky-cta"' not in html
+
+
+def test_password_fields_get_show_password_eye(client):
+    for path in ("/login", "/register"):
+        html = client.get(path).get_data(as_text=True)
+        assert 'type="password"' in html
+        assert "ux-pw-toggle" in html and "Show password" in html

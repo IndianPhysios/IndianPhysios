@@ -3334,3 +3334,10 @@ html, body { overflow-x: clip; }
     .ux-report form, .ux-bubble .ux-report form { position: fixed; left: 12px; right: 12px; top: auto; bottom: calc(84px + env(safe-area-inset-bottom)); width: auto; z-index: 40; padding: 18px; box-shadow: 0 -6px 40px rgba(16, 24, 40, .25); }
     .ux-report .btn { align-self: stretch; min-height: 44px; }
 }
+
+/* SHOW PASSWORD EYE: wraps every password box (script in base.html) */
+.ux-pw { position: relative; display: block; }
+.ux-pw input { width: 100%; padding-right: 48px !important; box-sizing: border-box; }
+.ux-pw-toggle { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; margin: 0 !important; padding: 0 !important; display: flex; align-items: center; justify-content: center; background: transparent !important; border: 0 !important; box-shadow: none !important; color: #5b6b7f; cursor: pointer; border-radius: 8px; min-width: 0; }
+.ux-pw-toggle:hover { color: var(--ux-blue, #175cd3); background: rgba(23, 92, 211, .08) !important; }
+.ux-pw-toggle:focus-visible { outline: 2px solid var(--ux-blue, #175cd3); outline-offset: 1px; }
