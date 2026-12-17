@@ -3286,3 +3286,51 @@ h1 .ux-verified-lg, h2 .ux-verified-lg { font-size: 15px; margin-left: 6px; }
 /* Shown in place of a profile photo that could not load (see base.html). */
 .photo-fallback { display: flex; align-items: center; justify-content: center; background: #dfe9fb; color: #1d4ed8; font-weight: 700; }
 .ia-card .photo-fallback { width: 100%; height: 220px; font-size: 56px; }
+
+/* ===== PHONE POLISH (Dec 2026): easier to use on phones ===== */
+/* The visually hidden "Verified" text is position:absolute. Without a positioned parent it
+   escaped the Top Physios carousel and made the whole homepage wider than the phone screen,
+   so phones zoomed out and the page slid sideways. Keep it inside its badge. */
+.ux-verified { position: relative; }
+.tp-card { position: relative; }
+html, body { overflow-x: clip; }
+.btn.ux-btn-block { display: block; width: 100%; text-align: center; }
+.ux-sticky-cta { display: none; }
+
+@media (max-width: 760px) {
+    /* iPhone zooms into any field with text smaller than 16px when it is tapped. */
+    input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]),
+    select, textarea, .ux-report select, .ux-report input, .ux-filter input, .ux-filter select { font-size: 16px; }
+
+    /* Bigger, thumb-sized checkboxes on sign-up and Edit Profile. */
+    .check-row input[type=checkbox] { width: 22px; height: 22px; flex: none; margin-top: 1px; accent-color: #175cd3; }
+
+    /* Forms: less padding around the card so fields get more width, and even spacing. */
+    .formbox { margin: 18px auto; padding: 22px 18px; border-radius: 16px; }
+    .formbox h1 { font-size: 28px; line-height: 1.2; margin-top: 4px; }
+    .two { display: block; }
+    .card { padding: 18px; }
+    .search-box form .btn, .formbox form > .btn, .formbox form > .btn.ghost { display: block; width: 100%; text-align: center; margin: 8px 0 0; min-height: 48px; }
+    .card form .btn[type=submit] { width: 100%; min-height: 48px; }
+    .card form .btn + .btn, .card form .btn + a.btn { display: block; width: 100%; margin: 10px 0 0; text-align: center; }
+
+    /* Links and chips big enough to tap with a thumb (about 44px tall). */
+    .site-footer .footer-links > a { display: block; padding: 8px 0; }
+    .footer-city-grid { gap: 0 18px; }
+    .footer-city-grid a { display: block; padding: 9px 0; }
+    .site-footer .footer-contact a { display: inline-block; padding: 6px 0; }
+    .ia-chips a, .ux-chip { min-height: 38px; display: inline-flex; align-items: center; }
+    .ux-city-links .ux-chip { padding: 8px 14px; }
+    .formbox p a, .ux-breadcrumbs a { display: inline-block; padding: 6px 0; }
+    .ux-report summary { padding: 8px 10px; }
+    .ux-bubble .ux-report summary { padding: 4px 6px; }
+
+    /* Public profile: "Message" button stays at the bottom of the screen while scrolling. */
+    .ux-sticky-cta { display: block; position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); background: rgba(255, 255, 255, .97); border-top: 1px solid #e5e8ef; box-shadow: 0 -6px 20px rgba(16, 24, 40, .08); }
+    .ux-sticky-cta .btn { display: block; width: 100%; text-align: center; min-height: 48px; line-height: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    body:has(.ux-sticky-cta) .site-footer { padding-bottom: 76px; }
+
+    /* Report menu opens as a sheet above the bottom bar, so it never runs off the side of the screen. */
+    .ux-report form, .ux-bubble .ux-report form { position: fixed; left: 12px; right: 12px; top: auto; bottom: calc(84px + env(safe-area-inset-bottom)); width: auto; z-index: 40; padding: 18px; box-shadow: 0 -6px 40px rgba(16, 24, 40, .25); }
+    .ux-report .btn { align-self: stretch; min-height: 44px; }
+}
