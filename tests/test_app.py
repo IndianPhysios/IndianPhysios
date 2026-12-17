@@ -1386,3 +1386,41 @@ def test_iphone_touch_icon_requests_are_served(client):
     for path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/apple-touch-icon-240x240-precomposed.png"):
         r = client.get(path)
         assert r.status_code == 200 and r.mimetype == "image/png"
+
+
+# --- Phone usability -------------------------------------------------------
+
+def _phone_css():
+    css = open(os.path.join(ROOT, "static", "style.css")).read()
+    return css.split("PHONE POLISH", 1)[1]
+
+
+def test_verified_badge_hidden_text_cannot_widen_the_page():
+    # The screen-reader "Verified" text is position:absolute; its badge must contain it,
+    # or the Top Physios carousel pushes the homepage wider than a phone screen.
+    css = _phone_css()
+    assert ".ux-verified { position: relative; }" in css
+
+
+def test_phone_fields_are_16px_so_iphone_does_not_zoom():
+    css = _phone_css()
+    block = css.split("@media (max-width: 760px)", 1)[1]
+    assert "font-size: 16px" in block.split("}", 1)[0]
+
+
+def test_login_and_register_fields_help_phone_keyboards(client):
+    login = client.get("/login").get_data(as_text=True)
+    assert 'autocomplete="email"' in login and 'autocomplete="current-password"' in login
+    reg = client.get("/register").get_data(as_text=True)
+    assert 'type="tel"' in reg and 'autocomplete="new-password"' in reg
+    assert 'name="pincode" inputmode="numeric"' in reg
+
+
+def test_public_profile_has_sticky_message_button_for_patients_only(appmod, client):
+    uid = add_user(appmod, "sticky@example.com", name="Dr. Sticky (PT)")
+    html = client.get(f"/public-physio/{uid}").get_data(as_text=True)
+    assert 'class="ux-sticky-cta"' in html and f"/patient-message/{uid}" in html
+    other = add_user(appmod, "viewer@example.com")
+    login_as(client, other)
+    html = client.get(f"/public-physio/{uid}").get_data(as_text=True)
+    assert 'class="ux-sticky-cta"' not in html
