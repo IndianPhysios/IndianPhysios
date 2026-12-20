@@ -3341,3 +3341,9 @@ html, body { overflow-x: clip; }
 .ux-pw-toggle { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); width: 40px; height: 40px; margin: 0 !important; padding: 0 !important; display: flex; align-items: center; justify-content: center; background: transparent !important; border: 0 !important; box-shadow: none !important; color: #5b6b7f; cursor: pointer; border-radius: 8px; min-width: 0; }
 .ux-pw-toggle:hover { color: var(--ux-blue, #175cd3); background: rgba(23, 92, 211, .08) !important; }
 .ux-pw-toggle:focus-visible { outline: 2px solid var(--ux-blue, #175cd3); outline-offset: 1px; }
+
+/* PHONE SHARING (physio-to-physio, opt-in) */
+.ux-phone-box{margin-top:10px}
+.ux-phone-box a{font-weight:600}
+.ux-phone-note{display:block;margin-top:4px;color:#64748b;font-size:.85rem;line-height:1.4}
+.ux-person-card .ux-phone{color:#0f766e;font-weight:600}
