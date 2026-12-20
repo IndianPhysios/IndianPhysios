@@ -299,6 +299,17 @@ document.addEventListener("error", function (e) {
 }, true);
 </script>
 <script>
+/* Profile photos: no right-click "Save image", no dragging to the desktop, no long-press save menu
+   on phones. This stops casual saving only; anyone determined can still screenshot the page. */
+(function () {
+    function isPhoto(el) {
+        return el && el.tagName === "IMG" && el.src.indexOf("/media/profile/") !== -1;
+    }
+    document.addEventListener("contextmenu", function (e) { if (isPhoto(e.target)) e.preventDefault(); }, true);
+    document.addEventListener("dragstart", function (e) { if (isPhoto(e.target)) e.preventDefault(); }, true);
+})();
+</script>
+<script>
 /* Show-password eye: every password box gets a button that switches between hidden and visible text. */
 (function () {
     var eye = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';

@@ -4,7 +4,7 @@
 {% block title %}{{ user.name }} · Indian Physios{% endblock %}
 {% block og_title %}{{ user.name }}, physiotherapist{% if user.city %} in {{ user.city }}{% endif %}{% endblock %}
 {% block og_description %}{{ user.specialization or "Physiotherapist" }}{% if user.city or user.state %} · {{ user.city or "" }}{% if user.city and user.state %}, {% endif %}{{ user.state or "" }}{% endif %}. View the profile and send a message on Indian Physios.{% endblock %}
-{% block og_image %}{% if user.photo %}{{ site_url('profile_media', user_id=user.id) }}{% else %}{{ super() }}{% endif %}{% endblock %}
+{% block og_image %}{% if user.photo %}{{ site_url('profile_media', user_id=user.id, size='card') }}{% else %}{{ super() }}{% endif %}{% endblock %}
 
 {% block content %}
 

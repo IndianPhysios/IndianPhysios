@@ -1249,6 +1249,9 @@ def _photo_meta_for(user_id):
 def profile_media(user_id):
     # Public, because Find a Physio and public profiles are shown to logged-out patients.
     # Photos of unverified, disabled or hidden profiles are only shown to the owner and staff.
+    # The full-size original is only for signed-in members. Logged-out visitors (and link-preview
+    # bots) get the card size, which is all any public page shows, so nobody can lift the
+    # original upload from a public link.
     size = request.args.get("size", "")
     max_side = PHOTO_SIZES.get(size)
     meta = _photo_meta_for(user_id)
@@ -1259,9 +1262,11 @@ def profile_media(user_id):
         viewer = current_user()
         privileged = bool(viewer and (viewer["id"] == user_id or viewer["role"] in STAFF_ROLES))
         if not privileged: abort(404)
+    if not max_side and not privileged and not current_user():
+        return redirect(url_for("profile_media", user_id=user_id, size="card"))
     # The stored file name changes on every upload, so it identifies this exact photo.
     etag = secure_filename(f"{user_id}-{meta['photo'] or 'none'}-{size or 'full'}")
-    cache_control = ("private" if privileged else "public") + ", max-age=86400"
+    cache_control = ("private" if privileged or not max_side else "public") + ", max-age=86400"
     if request.if_none_match and etag in request.if_none_match:
         return ("", 304, {"ETag": f'"{etag}"', "Cache-Control": cache_control})
     key = (user_id, meta["photo"], size)
@@ -1282,7 +1287,7 @@ def profile_media(user_id):
                 _photo_cache[key] = (data, mime)
     resp = send_file(BytesIO(data), mimetype=mime, max_age=86400, etag=False, conditional=False)
     resp.set_etag(etag)
-    # Owner/staff-only photos must not be stored by shared caches.
+    # Owner/staff-only photos and full-size originals must not be stored by shared caches.
     resp.headers["Cache-Control"] = cache_control
     return resp
 
@@ -1656,7 +1661,7 @@ def city_page(slug):
         if p["specialization"]:
             business["description"] = f"{p['specialization']} physiotherapist in {city['name']}"
         if p["photo"]:
-            business["image"] = site_url("profile_media", user_id=p["id"])
+            business["image"] = site_url("profile_media", user_id=p["id"], size="card")
         items.append({"@type": "ListItem", "position": i, "item": business})
 
     data = [

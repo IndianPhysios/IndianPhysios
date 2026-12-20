@@ -76,7 +76,7 @@ def test_find_physio_uses_photo_route_and_photo_is_public(appmod, client):
     html = client.get("/find-physio?state=Gujarat").get_data(as_text=True)
     assert f"/media/profile/{uid}" in html
     assert 'src="user_x.jpeg"' not in html
-    r = client.get(f"/media/profile/{uid}")
+    r = client.get(f"/media/profile/{uid}?size=card")
     assert r.status_code == 200 and r.mimetype == "image/jpeg"
 
 
@@ -1232,6 +1232,7 @@ def test_card_photo_is_resized_and_cacheable(appmod, client):
     uid = add_user(appmod, "big@example.com")
     big = _big_jpeg()
     c = appmod.db(); c.execute("UPDATE users SET photo_data=?, photo_mime='image/jpeg' WHERE id=?", (big, uid)); c.commit(); c.close()
+    login_as(client, add_user(appmod, "viewer@example.com"))
     full = client.get(f"/media/profile/{uid}")
     assert full.status_code == 200 and len(full.data) == len(big)
     card = client.get(f"/media/profile/{uid}?size=card")
@@ -1367,12 +1368,12 @@ def test_public_photo_served_again_without_database_calls(appmod, client, monkey
 
 def test_hidden_profile_photo_stops_at_once_despite_cache(appmod, client):
     uid = add_user(appmod, "a@example.com")
-    assert client.get(f"/media/profile/{uid}").status_code == 200
+    assert client.get(f"/media/profile/{uid}?size=card").status_code == 200
     c = appmod.db()
     c.execute("INSERT INTO content_moderation(content_type,content_id,status,reason,action_by,updated_at) VALUES(?,?,?,?,?,?)",
               ("profile", uid, "hidden", "test", 1, NEW))
     c.commit(); c.close()
-    assert client.get(f"/media/profile/{uid}").status_code == 404
+    assert client.get(f"/media/profile/{uid}?size=card").status_code == 404
 
 
 def test_static_version_is_content_hash_not_file_time(appmod):
@@ -1531,3 +1532,29 @@ def test_dead_connection_retry_survives_a_replaced_pool(appmod, monkeypatch):
     adapter = appmod.DBAdapter(Conn(dead=True), True, ClosedPool())
     assert adapter.execute("SELECT 1 AS n").fetchone() == {"n": 1}
     assert adapter.pool is None
+
+
+# --- Stop casual saving of other physios' photos (Dec 20 2026) ---
+
+def test_full_size_photo_only_for_signed_in_members(appmod, client):
+    uid = add_user(appmod, "orig@example.com")
+    r = client.get(f"/media/profile/{uid}")
+    assert r.status_code == 302 and r.headers["Location"].endswith(f"/media/profile/{uid}?size=card")
+    login_as(client, add_user(appmod, "member@example.com"))
+    full = client.get(f"/media/profile/{uid}")
+    assert full.status_code == 200
+    assert full.headers["Cache-Control"].startswith("private")
+
+
+def test_public_pages_and_previews_use_card_size(appmod, client):
+    uid = add_user(appmod, "prev@example.com", name="Asha Shah", city="Ahmedabad")
+    html = client.get(f"/public-physio/{uid}").get_data(as_text=True)
+    og = html.split('property="og:image"')[1].split(">")[0]
+    assert f"/media/profile/{uid}?size=card" in og
+
+
+def test_photos_block_right_click_and_drag(appmod, client):
+    html = client.get("/").get_data(as_text=True)
+    assert '"contextmenu"' in html and '"dragstart"' in html
+    css = client.get("/static/style.css").get_data(as_text=True)
+    assert "-webkit-touch-callout: none" in css and "-webkit-user-drag: none" in css
