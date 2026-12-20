@@ -48,10 +48,10 @@ except ImportError:
     dict_row = None
     UniqueViolation = PGIntegrityError = ()
 try:
-    from psycopg_pool import ConnectionPool, PoolTimeout
+    from psycopg_pool import ConnectionPool, PoolTimeout, PoolClosed
 except ImportError:
     ConnectionPool = None
-    PoolTimeout = ()
+    PoolTimeout = PoolClosed = ()
 
 # A query that never gets an answer must not hold its connection forever.
 # Supabase's pooler can keep a connection's network link alive after the database side of it has
@@ -179,7 +179,7 @@ class DBAdapter:
         except Exception: pass
         try:
             self.conn = self.pool.getconn()
-        except PoolTimeout:
+        except (PoolTimeout, PoolClosed):  # drained, or replaced by another request meanwhile
             self.conn, self.pool = _direct_connection(), None
         return True
     def executescript(self, script):
@@ -228,6 +228,7 @@ class DBAdapter:
 # takes about 0.2 s and opening a connection takes about a second. So keep a few connections
 # open, reuse them, and avoid round trips that do no work.
 _pg_pool = None
+_pg_pool_pid = None  # the process that opened _pg_pool (see _postgres_pool)
 _last_used = {}
 _photo_meta = {}  # see profile_media
 
@@ -256,9 +257,21 @@ _PG_CONNECT_KWARGS = {
 def _postgres_url():
     return DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
+# Root cause of the Dec 16-17 stalls: Render starts gunicorn with GUNICORN_CMD_ARGS="--preload",
+# so app.py is imported in gunicorn's master process and the web worker is then forked from it.
+# A fork copies the pool and its open connections, but not the pool's background threads, and
+# only those threads open, replace or add connections. So the worker's pool could only ever use
+# the connections it was born with: each one that broke or reached max_lifetime was never
+# replaced, and once they were all gone every request waited for nothing. A pool therefore
+# belongs to the process that opened it; any other process opens its own.
 def _postgres_pool():
-    global _pg_pool
+    global _pg_pool, _pg_pool_pid
+    if _pg_pool is not None and _pg_pool_pid != os.getpid():
+        # Inherited from the parent process: its threads did not survive the fork. Leave its
+        # connections alone (they are shared with the parent) and start a pool of our own.
+        _pg_pool = None
     if _pg_pool is None:
+        _pg_pool_pid = os.getpid()
         _pg_pool = ConnectionPool(
             _postgres_url(),
             # Opening a connection to Mumbai takes over a second, and the pool opens them one at a
@@ -323,14 +336,23 @@ def _track(adapter):
         pass  # outside a request (start-up)
     return adapter
 
+# True while app.py is being imported. Start-up work then uses plain connections, because on
+# Render the import runs in gunicorn's master process, and a pool opened there is useless to the
+# forked web worker (see _postgres_pool).
+_starting_up = True
+
 def db():
     if DATABASE_URL:
         if psycopg is None:
             raise RuntimeError("PostgreSQL is configured but psycopg is not installed.")
-        if ConnectionPool is not None:
+        if ConnectionPool is not None and not _starting_up:
             pool = _postgres_pool()
             try:
                 conn = pool.getconn()
+            except PoolClosed:
+                # Another request just replaced this pool while we waited on it: not an error for
+                # this visitor (it used to show them a 500 page). Serve them directly.
+                pass
             except PoolTimeout:
                 # Never let a drained pool take the whole site down: log what the pool looks like,
                 # then serve this request with its own connection.
@@ -2612,6 +2634,7 @@ def server_error(e):
     return render_template("error.html", code=500, title="Something went wrong", message="Please try again in a moment."), 500
 
 init_db()
+_starting_up = False
 
 if __name__=="__main__":
     app.run(host="127.0.0.1",port=PORT,debug=False)

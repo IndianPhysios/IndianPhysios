@@ -1431,3 +1431,103 @@ def test_password_fields_get_show_password_eye(client):
         html = client.get(path).get_data(as_text=True)
         assert 'type="password"' in html
         assert "ux-pw-toggle" in html and "Show password" in html
+
+
+# --- Pool stalls (Dec 16-17): Render runs gunicorn with --preload ----------------------------
+# Render's default GUNICORN_CMD_ARGS is "--preload ...", so app.py is imported in gunicorn's
+# master and the web worker is forked from it. A pool opened in the master has no background
+# threads in the worker, so it could never replace a lost or expired connection, and froze.
+
+def _fake_pool_class(created):
+    class FakePool:
+        def __init__(self, *args, **kwargs):
+            self.kwargs = kwargs
+            created.append(self)
+    return FakePool
+
+
+def test_pool_inherited_from_another_process_is_not_reused(appmod, monkeypatch):
+    if appmod.ConnectionPool is None or appmod.psycopg is None:
+        pytest.skip("psycopg_pool not installed")
+    created = []
+    monkeypatch.setattr(appmod, "ConnectionPool", _fake_pool_class(created))
+    monkeypatch.setattr(appmod, "DATABASE_URL", "postgresql://example/db")
+    monkeypatch.setattr(appmod, "_pg_pool", None)
+    monkeypatch.setattr(appmod, "_pg_pool_pid", None)
+
+    monkeypatch.setattr(appmod.os, "getpid", lambda: 100)  # gunicorn master
+    master_pool = appmod._postgres_pool()
+    assert appmod._postgres_pool() is master_pool  # same process: one pool
+
+    monkeypatch.setattr(appmod.os, "getpid", lambda: 200)  # the forked web worker
+    worker_pool = appmod._postgres_pool()
+    assert worker_pool is not master_pool  # its own pool, with live threads
+    assert appmod._postgres_pool() is worker_pool
+    assert len(created) == 2
+
+
+def test_start_up_work_does_not_open_the_pool(appmod, monkeypatch):
+    # init_db() runs while app.py is imported (gunicorn's master on Render): no pool there.
+    if appmod.ConnectionPool is None or appmod.psycopg is None:
+        pytest.skip("psycopg_pool not installed")
+    assert appmod._starting_up is False  # import finished, so requests use the pool
+
+    class FakeConn:
+        def close(self): pass
+
+    opened = []
+    monkeypatch.setattr(appmod, "DATABASE_URL", "postgresql://example/db")
+    monkeypatch.setattr(appmod, "_postgres_pool", lambda: opened.append(1))
+    monkeypatch.setattr(appmod, "_direct_connection", lambda: FakeConn())
+    monkeypatch.setattr(appmod, "_starting_up", True)
+    c = appmod.db()
+    assert c.pool is None and opened == []
+
+
+def test_db_uses_a_direct_connection_when_the_pool_was_just_replaced(appmod, monkeypatch):
+    # Waiting on a pool that another request replaced raised PoolClosed and showed a 500 page.
+    if appmod.ConnectionPool is None or appmod.psycopg is None:
+        pytest.skip("psycopg_pool not installed")
+
+    class ClosedPool:
+        def getconn(self):
+            raise appmod.PoolClosed("the pool 'pool-1' is closed")
+
+    class FakeConn:
+        def close(self): pass
+
+    conn = FakeConn()
+    monkeypatch.setattr(appmod, "DATABASE_URL", "postgresql://example/db")
+    monkeypatch.setattr(appmod, "_postgres_pool", lambda: ClosedPool())
+    monkeypatch.setattr(appmod, "_direct_connection", lambda: conn)
+    with appmod.app.test_request_context("/"):
+        c = appmod.db()
+        assert c.conn is conn and c.pool is None
+
+
+def test_dead_connection_retry_survives_a_replaced_pool(appmod, monkeypatch):
+    psycopg = appmod.psycopg
+    if psycopg is None or appmod.ConnectionPool is None:
+        pytest.skip("psycopg_pool not installed")
+    IDLE = psycopg.pq.TransactionStatus.IDLE
+
+    class Result:
+        def fetchone(self): return {"n": 1}
+
+    class Conn:
+        def __init__(self, dead):
+            self.dead = self.broken = dead
+            self.info = type("Info", (), {"transaction_status": IDLE})()
+            self.pgconn = type("PG", (), {"status": psycopg.pq.ConnStatus.BAD if dead else psycopg.pq.ConnStatus.OK})()
+        def execute(self, sql, params=()):
+            if self.dead: raise psycopg.OperationalError("server closed the connection unexpectedly")
+            return Result()
+
+    class ClosedPool:
+        def putconn(self, conn): pass
+        def getconn(self): raise appmod.PoolClosed("the pool 'pool-1' is closed")
+
+    monkeypatch.setattr(appmod, "_direct_connection", lambda: Conn(dead=False))
+    adapter = appmod.DBAdapter(Conn(dead=True), True, ClosedPool())
+    assert adapter.execute("SELECT 1 AS n").fetchone() == {"n": 1}
+    assert adapter.pool is None
