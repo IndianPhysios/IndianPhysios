@@ -3349,3 +3349,9 @@ img[src*="/media/profile/"] {
     -webkit-user-select: none;
     user-select: none;
 }
+
+/* PHONE SHARING (physio-to-physio, opt-in) */
+.ux-phone-box{margin-top:10px}
+.ux-phone-box a{font-weight:600}
+.ux-phone-note{display:block;margin-top:4px;color:#64748b;font-size:.85rem;line-height:1.4}
+.ux-person-card .ux-phone{color:#0f766e;font-weight:600}

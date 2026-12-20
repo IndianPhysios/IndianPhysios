@@ -183,6 +183,28 @@
 
                 </div>
 
+                {% if phone_visible(user) %}
+                <div class="contact-box ux-phone-box">
+                    <div class="contact-status">☎</div>
+                    <div>
+                        <strong>Phone</strong>
+                        <span><a href="{{ tel_link(user.phone) }}">{{ user.phone }}</a>
+                        · <a href="{{ whatsapp_url('Hi ' ~ user.name ~ ', I found you on Indian Physios.', job_whatsapp_number(user.phone)) }}" target="_blank" rel="noopener">WhatsApp</a></span>
+                        {% if current_user and current_user.id == user.id %}
+                        <small class="ux-phone-note">{% if user.show_phone %}Other physios can see this number.{% else %}Only you can see this. Turn on "Show my phone number to other physios" in <a href="{{ url_for('edit_profile') }}">Edit Profile</a> to share it.{% endif %}</small>
+                        {% endif %}
+                    </div>
+                </div>
+                {% elif current_user and current_user.id == user.id %}
+                <div class="contact-box ux-phone-box">
+                    <div class="contact-status unverified">☎</div>
+                    <div>
+                        <strong>Phone</strong>
+                        <span>Add your phone number in <a href="{{ url_for('edit_profile') }}">Edit Profile</a> so physios can call you.</span>
+                    </div>
+                </div>
+                {% endif %}
+
             </section>
 
         </div>
