@@ -1,4 +1,4 @@
-import os, re, hashlib, random, secrets, socket, sqlite3, smtplib, json, time, threading, urllib.request, urllib.error
+import os, logging, re, hashlib, random, secrets, socket, sqlite3, smtplib, json, time, threading, urllib.request, urllib.error
 import click
 from dotenv import load_dotenv
 
@@ -25,6 +25,7 @@ ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
 
 app = Flask(__name__)
+app.logger.setLevel(logging.INFO)
 secret = os.environ.get("SECRET_KEY")
 if IS_PRODUCTION and (not secret or len(secret) < 32):
     raise RuntimeError("SECRET_KEY must be set to a random value of at least 32 characters in production.")
@@ -917,6 +918,7 @@ def send_email(to, subject, body, html=None, headers=None):
             with urllib.request.urlopen(req, timeout=20) as response:
                 if response.status >= 300:
                     raise RuntimeError(f"Brevo email request failed with HTTP {response.status}.")
+                app.logger.info("Brevo accepted email %r (HTTP %s)", subject, response.status)
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")[:500]
             raise RuntimeError(f"Brevo email request failed with HTTP {exc.code}: {detail}") from exc
@@ -1003,8 +1005,10 @@ def register():
         link=verification_link(token)
         try: sent=send_email(email,"Verify your Indian Physios account",f"Welcome to Indian Physios, {name}!\n\nVerify your email by opening this link:\n{link}\n\nThis link expires in 24 hours.")
         except Exception as e: app.logger.exception(e); sent=False
-        flash("Account created. Check your email for the verification link." if sent else "Account created. Email is not configured yet; the verification link was printed in the server log.","success")
-        if not sent: print("VERIFICATION LINK:",link)
+        if sent: flash("Account created. Check your email (and the Spam folder) for the verification link.","success")
+        elif IS_PRODUCTION: flash("Account created, but we couldn't send the verification email just now. Please try \"Resend verification email\" on the login page in a little while, or contact Indian Physios support.","error")
+        else:
+            flash("Account created. Email is not configured; the verification link was printed in the server log.","success"); print("VERIFICATION LINK:",link)
         return redirect(url_for("login"))
     inviter=None
     ref=request.args.get("ref","")
