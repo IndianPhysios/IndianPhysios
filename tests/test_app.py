@@ -1559,48 +1559,57 @@ def test_photos_block_right_click_and_drag(appmod, client):
     css = client.get("/static/style.css").get_data(as_text=True)
     assert "-webkit-touch-callout: none" in css and "-webkit-user-drag: none" in css
 
-# --- Phone numbers between physios (opt-in) -----------------------------------
+# --- Phone numbers between physios (visible once an admin verifies the profile) ---
 
-def _set_phone(mod, uid, phone, show):
+def _set_phone(mod, uid, phone, verified_physio):
     c = mod.db()
-    c.execute("UPDATE users SET phone=?, show_phone=? WHERE id=?", (phone, show, uid))
+    c.execute("UPDATE users SET phone=?, verified_physio=? WHERE id=?", (phone, verified_physio, uid))
     c.commit(); c.close()
 
 
-def test_phone_hidden_by_default(appmod, client):
+def test_phone_hidden_until_admin_verifies(appmod, client):
     owner = add_user(appmod, "owner1@example.com", name="Riya Shah")
     viewer = add_user(appmod, "viewer@example.com")
-    c = appmod.db()
-    c.execute("UPDATE users SET phone='98765 43210' WHERE id=?", (owner,)); c.commit()
-    assert c.execute("SELECT show_phone FROM users WHERE id=?", (owner,)).fetchone()["show_phone"] == 0
-    c.close()
     login_as(client, viewer)
-    assert "98765 43210" not in client.get(f"/profile/{owner}").get_data(as_text=True)
-    assert "98765 43210" not in client.get("/directory").get_data(as_text=True)
+    for level in (0, appmod.VERIFIED_AUTO):  # not verified, or only the automatic badge
+        _set_phone(appmod, owner, "98765 43210", level)
+        assert "98765 43210" not in client.get(f"/profile/{owner}").get_data(as_text=True)
+        assert "98765 43210" not in client.get("/directory").get_data(as_text=True)
 
 
-def test_opted_in_phone_visible_to_signed_in_physio(appmod, client):
+def test_admin_verified_phone_visible_to_signed_in_physio(appmod, client):
     owner = add_user(appmod, "owner1@example.com", name="Riya Shah")
     viewer = add_user(appmod, "viewer@example.com")
-    _set_phone(appmod, owner, "98765 43210", 1)
+    _set_phone(appmod, owner, "98765 43210", appmod.VERIFIED_BY_ADMIN)
     login_as(client, viewer)
     html = client.get(f"/profile/{owner}").get_data(as_text=True)
     assert "98765 43210" in html and 'href="tel:9876543210"' in html and "wa.me/919876543210" in html
     assert "98765 43210" in client.get("/directory").get_data(as_text=True)
 
 
+def test_admin_verify_button_shows_phone(appmod, client):
+    owner = add_user(appmod, "owner1@example.com", name="Riya Shah")
+    _set_phone(appmod, owner, "98765 43210", appmod.VERIFIED_AUTO)
+    admin = add_user(appmod, "owner@example.com", name="Owner")
+    token = login_as(client, admin)
+    assert f"/admin/verify/{owner}" in client.get("/admin").get_data(as_text=True)  # button still offered over the auto badge
+    client.post(f"/admin/verify/{owner}", data={"csrf_token": token})
+    viewer = add_user(appmod, "viewer@example.com")
+    login_as(client, viewer)
+    assert "98765 43210" in client.get(f"/profile/{owner}").get_data(as_text=True)
+
+
 def test_phone_never_on_public_pages(appmod, client):
     owner = add_user(appmod, "owner1@example.com", name="Riya Shah")
-    _set_phone(appmod, owner, "98765 43210", 1)
+    _set_phone(appmod, owner, "98765 43210", appmod.VERIFIED_BY_ADMIN)
     for path in (f"/public-physio/{owner}", "/find-physio?state=Gujarat", "/"):
         assert "98765 43210" not in client.get(path).get_data(as_text=True), path
-    # Signed-out visitors are sent to login instead of seeing the profile.
     assert client.get(f"/profile/{owner}").status_code == 302
 
 
 def test_disabled_owner_phone_hidden(appmod):
     with appmod.app.test_request_context():
-        owner = {"id": 1, "phone": "98765 43210", "show_phone": 1, "disabled": 1}
+        owner = {"id": 1, "phone": "98765 43210", "verified_physio": appmod.VERIFIED_BY_ADMIN, "disabled": 1}
         viewer = {"id": 2, "verified_email": 1, "disabled": 0}
         assert not appmod.phone_visible(owner, viewer)
         owner["disabled"] = 0
@@ -1608,22 +1617,16 @@ def test_disabled_owner_phone_hidden(appmod):
         assert not appmod.phone_visible(owner, {"id": 3, "verified_email": 0, "disabled": 0})
 
 
-def test_edit_profile_saves_show_phone(appmod, client):
+def test_no_phone_tickbox_on_forms(appmod, client):
     uid = add_user(appmod, "a@example.com")
-    token = login_as(client, uid)
-    client.post("/profile/edit", data={"csrf_token": token, "name": "A", "pincode": "388001", "phone": "98765 43210", "show_phone": "1"})
-    c = appmod.db()
-    assert c.execute("SELECT show_phone FROM users WHERE id=?", (uid,)).fetchone()["show_phone"] == 1
-    c.close()
-    client.post("/profile/edit", data={"csrf_token": token, "name": "A", "pincode": "388001", "phone": "98765 43210"})
-    c = appmod.db()
-    assert c.execute("SELECT show_phone FROM users WHERE id=?", (uid,)).fetchone()["show_phone"] == 0
-    c.close()
+    assert 'name="show_phone"' not in client.get("/register").get_data(as_text=True)
+    login_as(client, uid)
+    assert 'name="show_phone"' not in client.get("/profile/edit").get_data(as_text=True)
 
 
-def test_own_profile_explains_phone_is_private(appmod, client):
+def test_own_profile_explains_phone_waits_for_verification(appmod, client):
     uid = add_user(appmod, "a@example.com")
     _set_phone(appmod, uid, "98765 43210", 0)
     login_as(client, uid)
     html = client.get(f"/profile/{uid}").get_data(as_text=True)
-    assert "98765 43210" in html and "Only you can see this" in html
+    assert "98765 43210" in html and "once Indian Physios verifies your profile" in html

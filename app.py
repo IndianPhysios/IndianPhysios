@@ -394,7 +394,6 @@ def init_db():
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS feature_on_home INTEGER NOT NULL DEFAULT 0")
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email_digest INTEGER NOT NULL DEFAULT 1")
         c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS digest_sent_at TEXT")
-        c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS show_phone INTEGER NOT NULL DEFAULT 0")
         for col in JOB_EXTRA_COLUMNS:
             c.execute(f"ALTER TABLE jobs ADD COLUMN IF NOT EXISTS {col} TEXT")
     else:
@@ -415,7 +414,7 @@ def init_db():
         if "role" not in cols:
             c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user'")
 
-        for col, definition in [("bio","TEXT"),("clinic","TEXT"),("experience","TEXT"),("education","TEXT"),("website","TEXT"),("photo","TEXT"),("photo_data","BLOB"),("photo_mime","TEXT"),("pincode","TEXT"),("disabled","INTEGER DEFAULT 0"),("graduation_year","INTEGER"),("feature_on_home","INTEGER NOT NULL DEFAULT 0"),("mpt_year","INTEGER"),("birth_year","INTEGER"),("email_digest","INTEGER NOT NULL DEFAULT 1"),("digest_sent_at","TEXT"),("show_phone","INTEGER NOT NULL DEFAULT 0")]:
+        for col, definition in [("bio","TEXT"),("clinic","TEXT"),("experience","TEXT"),("education","TEXT"),("website","TEXT"),("photo","TEXT"),("photo_data","BLOB"),("photo_mime","TEXT"),("pincode","TEXT"),("disabled","INTEGER DEFAULT 0"),("graduation_year","INTEGER"),("feature_on_home","INTEGER NOT NULL DEFAULT 0"),("mpt_year","INTEGER"),("birth_year","INTEGER"),("email_digest","INTEGER NOT NULL DEFAULT 1"),("digest_sent_at","TEXT")]:
             if col not in cols: c.execute(f"ALTER TABLE users ADD COLUMN {col} {definition}")
         hv_cols = {r["name"] for r in c.execute("PRAGMA table_info(home_visits)").fetchall()}
         if "pincode" not in hv_cols: c.execute("ALTER TABLE home_visits ADD COLUMN pincode TEXT NOT NULL DEFAULT ''")
@@ -839,7 +838,7 @@ def admin_email():
 # Every users column except photo_data. Photos can be 2 MB and are only needed by the photo route.
 USER_COLUMNS = ("id,name,email,password_hash,phone,qualification,specialization,state,city,pincode,registration_no,"
                 "verified_email,verified_physio,disabled,photo,photo_mime,bio,clinic,experience,education,website,created_at,"
-                "role,graduation_year,mpt_year,birth_year,feature_on_home,email_digest,show_phone")
+                "role,graduation_year,mpt_year,birth_year,feature_on_home,email_digest")
 USER_COLUMNS_Q = ",".join("users." + col for col in USER_COLUMNS.split(","))
 
 def current_user():
@@ -868,16 +867,17 @@ def require_admin():
         abort(403)
 
 def phone_visible(owner, viewer=None):
-    """A physio's phone number is shown only to other signed-in physios, and only if the owner
-    turned on "Show my phone number to other physios" (show_phone, off by default). Signed-in
-    accounts always have a verified email, because login refuses unverified ones. Patients and
-    public pages never see it."""
+    """A physio's phone number is shown to other signed-in physios only once an admin has verified
+    that physio's profile (verified_physio == VERIFIED_BY_ADMIN, the "Verify Physio" button on
+    /admin). The automatic badge for a complete profile does not count. Signed-in accounts always
+    have a verified email, because login refuses unverified ones. Patients and public pages never
+    see it."""
     viewer = current_user() if viewer is None else viewer
     if not owner or not viewer or viewer.get("disabled") or not viewer.get("verified_email"):
         return False
     if viewer["id"] == owner["id"]:
         return bool((owner["phone"] or "").strip())
-    return bool(owner["show_phone"] and not owner["disabled"] and (owner["phone"] or "").strip())
+    return bool((owner["verified_physio"] or 0) == VERIFIED_BY_ADMIN and not owner["disabled"] and (owner["phone"] or "").strip())
 
 def tel_link(phone):
     """tel: link with only digits and a leading +, so any spacing the physio typed still dials."""
@@ -1013,10 +1013,9 @@ def register():
         years,year_error=read_year_fields(request.form, required_birth_year=True)
         if year_error or years["graduation_year"] is None: flash(year_error or "Please enter the year you passed BPT, for example 2018.","error"); return redirect(url_for("register"))
         feature_on_home=1 if request.form.get("feature_on_home") else 0
-        show_phone=1 if request.form.get("show_phone") else 0
         c=db()
         try:
-            cur=c.execute("INSERT INTO users (name,email,password_hash,phone,qualification,specialization,state,city,pincode,graduation_year,mpt_year,birth_year,feature_on_home,show_phone,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(name,email,generate_password_hash(password,method="pbkdf2:sha256:600000"),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,show_phone,now()))
+            cur=c.execute("INSERT INTO users (name,email,password_hash,phone,qualification,specialization,state,city,pincode,graduation_year,mpt_year,birth_year,feature_on_home,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",(name,email,generate_password_hash(password,method="pbkdf2:sha256:600000"),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,now()))
             uid=cur.lastrowid
             c.execute("UPDATE users SET photo=?,photo_data=?,photo_mime=? WHERE id=?",(f"user_{uid}_{secrets.token_hex(8)}.{photo_ext}",photo_data,photo_mime,uid))
             token=make_token(); expires=(datetime.utcnow()+timedelta(hours=24)).isoformat(); c.execute("INSERT INTO verification_tokens(user_id,token,expires_at) VALUES(?,?,?)",(uid,token,expires)); c.commit()
@@ -1208,8 +1207,7 @@ def edit_profile():
         if year_error: flash(year_error,"error"); return redirect(url_for("edit_profile"))
         feature_on_home=1 if request.form.get("feature_on_home") else 0
         email_digest=1 if request.form.get("email_digest") else 0
-        show_phone=1 if request.form.get("show_phone") else 0
-        c=db(); c.execute("UPDATE users SET show_phone=?,email_digest=?,name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=COALESCE(?,photo_data),photo_mime=?,graduation_year=?,mpt_year=?,birth_year=?,feature_on_home=? WHERE id=?",(show_phone,email_digest,clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,u["id"])); c.commit(); c.close()
+        c=db(); c.execute("UPDATE users SET email_digest=?,name=?,phone=?,qualification=?,specialization=?,state=?,city=?,pincode=?,bio=?,clinic=?,experience=?,education=?,website=?,photo=?,photo_data=COALESCE(?,photo_data),photo_mime=?,graduation_year=?,mpt_year=?,birth_year=?,feature_on_home=? WHERE id=?",(email_digest,clean_text(name),clean_text(request.form.get("phone",""),30),clean_text(request.form.get("qualification","")),clean_text(request.form.get("specialization","")),normalize_state(request.form.get("state","")),clean_text(request.form.get("city","")),pincode,request.form.get("bio","").strip()[:3000],clean_text(request.form.get("clinic",""),200),clean_text(request.form.get("experience","")),clean_text(request.form.get("education",""),200),website,photo,photo_data,photo_mime,years["graduation_year"],years["mpt_year"],years["birth_year"],feature_on_home,u["id"])); c.commit(); c.close()
         was_verified=bool(u["verified_physio"]); verified=sync_verified_badge(u["id"])
         if verified and not was_verified: flash("Profile updated. Your profile is complete, so you now have the Verified badge.","success")
         else: flash("Profile updated successfully.","success")

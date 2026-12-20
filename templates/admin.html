@@ -64,7 +64,7 @@
         <div>
             <a class="btn small" href="{{url_for('profile',user_id=u.id)}}">👤 View Profile</a>
 
-            {% if not u.verified_physio %}
+            {% if u.verified_physio != 1 %}
             <form method="post" action="{{url_for('admin_verify',user_id=u.id)}}" style="margin-bottom:8px;">
                 <input type="hidden" name="csrf_token" value="{{csrf_token}}">
                 <button class="btn small" type="submit">✅ Verify Physio</button>
