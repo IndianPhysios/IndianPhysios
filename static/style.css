@@ -3355,3 +3355,55 @@ img[src*="/media/profile/"] {
 .ux-phone-box a{font-weight:600}
 .ux-phone-note{display:block;margin-top:4px;color:#64748b;font-size:.85rem;line-height:1.4}
 .ux-person-card .ux-phone{color:#0f766e;font-weight:600}
+
+/* =========================================
+   PROFILE + ADMIN ACTION BUTTONS (Dec 20)
+   Actions sit in the normal flow beside the name, never on top of it.
+   ========================================= */
+.profile-hero .profile-hero-main { align-items: flex-start; }
+.profile-hero .profile-hero-actions {
+    position: static;
+    margin: 0;
+    flex: 0 0 190px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    z-index: auto;
+}
+.profile-hero .profile-hero-actions form { margin: 0; }
+.profile-hero .profile-hero-actions .btn,
+.profile-hero .profile-hero-actions .profile-edit-btn { width: 100%; min-width: 0; margin: 0; text-align: center; }
+.profile-hero .profile-hero-actions .ux-report { margin-left: 0; align-self: center; }
+.profile-hero .profile-hero-actions .ux-report form { right: 0; }
+
+.ux-admin-actions {
+    flex: 0 0 170px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.ux-admin-actions form { margin: 0; }
+.ux-admin-actions .btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    margin: 0;
+    min-height: 40px;
+    font-size: 14px;
+    text-align: center;
+}
+.ux-admin-member > div:first-child { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+
+@media (max-width: 850px) {
+    .profile-hero .profile-hero-actions { flex-basis: 170px; }
+}
+@media (max-width: 600px) {
+    .profile-hero .profile-hero-actions { flex-basis: auto; width: 100%; }
+    .profile-hero .profile-hero-actions .btn { min-height: 44px; }
+    .ux-admin-member { flex-direction: column; align-items: stretch; }
+    .ux-admin-actions { flex-basis: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .ux-admin-actions .btn { min-height: 44px; padding: 9px 8px; white-space: nowrap; }
+}
