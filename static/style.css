@@ -3342,6 +3342,14 @@ html, body { overflow-x: clip; }
 .ux-pw-toggle:hover { color: var(--ux-blue, #175cd3); background: rgba(23, 92, 211, .08) !important; }
 .ux-pw-toggle:focus-visible { outline: 2px solid var(--ux-blue, #175cd3); outline-offset: 1px; }
 
+/* Profile photos: block drag-to-save and the long-press save menu (see base.html). */
+img[src*="/media/profile/"] {
+    -webkit-user-drag: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+
 /* PHONE SHARING (physio-to-physio, opt-in) */
 .ux-phone-box{margin-top:10px}
 .ux-phone-box a{font-weight:600}
