@@ -1641,3 +1641,32 @@ def test_push_subscribe_fills_required_columns(appmod, client, push):
     c.close()
     assert row["updated_at"] and row["updated_at"] == row["created_at"]
     assert row["enabled"] == 1
+
+
+# --- Profile Connect button and admin member buttons layout ---------------
+
+def test_profile_actions_sit_inside_hero_and_report_is_collapsed(appmod, client):
+    viewer = add_user(appmod, "viewer@example.com", name="Viewer Physio")
+    target = add_user(appmod, "target@example.com", name="Dhwani Demo")
+    login_as(client, viewer)
+    html = client.get(f"/profile/{target}").get_data(as_text=True)
+    main = html.index('class="profile-hero-main"')
+    actions = html.index('class="profile-hero-actions"')
+    stats = html.index('class="profile-stats"')
+    assert main < actions < stats
+    assert "🤝 Connect" in html[actions:stats]
+    assert 'class="ux-report"' in html[actions:stats]
+    assert "Report profile" in html[actions:stats]
+
+
+def test_admin_member_buttons_share_one_action_group(appmod, client):
+    owner = add_user(appmod, "owner@example.com", name="Owner")
+    add_user(appmod, "member@example.com", name="Member Demo")
+    login_as(client, owner)
+    html = client.get("/admin").get_data(as_text=True)
+    assert 'class="ux-admin-actions"' in html
+    group = html[html.index('class="ux-admin-actions"'):]
+    group = group[:group.index("</div>")]
+    for label in ("View Profile", "Disable", "Delete"):
+        assert label in group
+    assert 'style="margin-bottom:8px;"' not in html

@@ -32,7 +32,7 @@
 
 {% for u in users %}
 <div class="card">
-    <div class="row">
+    <div class="row ux-admin-member">
         <div>
             <h3>{{u.name}}</h3>
             <p>{{u.email}}</p>
@@ -61,23 +61,23 @@
             </small>
         </div>
 
-        <div>
+        <div class="ux-admin-actions">
             <a class="btn small" href="{{url_for('profile',user_id=u.id)}}">👤 View Profile</a>
 
             {% if u.verified_physio != 1 %}
-            <form method="post" action="{{url_for('admin_verify',user_id=u.id)}}" style="margin-bottom:8px;">
+            <form method="post" action="{{url_for('admin_verify',user_id=u.id)}}">
                 <input type="hidden" name="csrf_token" value="{{csrf_token}}">
                 <button class="btn small" type="submit">✅ Verify Physio</button>
             </form>
             {% endif %}
 
             {% if u.disabled %}
-            <form method="post" action="{{url_for('admin_restore',user_id=u.id)}}" style="margin-bottom:8px;">
+            <form method="post" action="{{url_for('admin_restore',user_id=u.id)}}">
                 <input type="hidden" name="csrf_token" value="{{csrf_token}}">
                 <button class="btn small" type="submit">♻️ Restore</button>
             </form>
             {% else %}
-            <form method="post" action="{{url_for('admin_disable',user_id=u.id)}}" style="margin-bottom:8px;">
+            <form method="post" action="{{url_for('admin_disable',user_id=u.id)}}">
                 <input type="hidden" name="csrf_token" value="{{csrf_token}}">
                 <button class="btn small" type="submit">🚫 Disable</button>
             </form>
