@@ -437,7 +437,8 @@ def init_db():
             updated_at TEXT NOT NULL, UNIQUE(content_type, content_id))""")
         c.execute("""CREATE TABLE IF NOT EXISTS push_subscriptions (
             id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL, endpoint TEXT UNIQUE NOT NULL,
-            p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at TEXT NOT NULL)""")
+            p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1)""")
         c.execute("""CREATE TABLE IF NOT EXISTS moderation_actions (
             id BIGSERIAL PRIMARY KEY, report_id BIGINT, actor_id BIGINT NOT NULL,
             content_type TEXT NOT NULL, content_id BIGINT NOT NULL,
@@ -458,7 +459,8 @@ def init_db():
             updated_at TEXT NOT NULL, UNIQUE(content_type, content_id))""")
         c.execute("""CREATE TABLE IF NOT EXISTS push_subscriptions (
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, endpoint TEXT UNIQUE NOT NULL,
-            p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at TEXT NOT NULL)""")
+            p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1)""")
         c.execute("""CREATE TABLE IF NOT EXISTS moderation_actions (
             id INTEGER PRIMARY KEY AUTOINCREMENT, report_id INTEGER, actor_id INTEGER NOT NULL,
             content_type TEXT NOT NULL, content_id INTEGER NOT NULL,
@@ -1847,8 +1849,10 @@ def push_subscribe():
     c = db()
     # One device belongs to whoever turned notifications on there most recently.
     c.execute("DELETE FROM push_subscriptions WHERE endpoint=?", (endpoint,))
-    c.execute("INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,created_at) VALUES(?,?,?,?,?)",
-              (u["id"], endpoint, p256dh, auth, now()))
+    # The live table (created by the older app in Sep 2026) also has updated_at NOT NULL and enabled.
+    ts = now()
+    c.execute("INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,created_at,updated_at,enabled) VALUES(?,?,?,?,?,?,1)",
+              (u["id"], endpoint, p256dh, auth, ts, ts))
     old = c.execute("SELECT id FROM push_subscriptions WHERE user_id=? ORDER BY id DESC", (u["id"],)).fetchall()[MAX_PUSH_DEVICES:]
     for row in old:
         c.execute("DELETE FROM push_subscriptions WHERE id=?", (row["id"],))

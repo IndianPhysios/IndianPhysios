@@ -1632,6 +1632,17 @@ def test_own_profile_explains_phone_waits_for_verification(appmod, client):
     assert "98765 43210" in html and "once Indian Physios verifies your profile" in html
 
 
+def test_push_subscribe_fills_required_columns(appmod, client, push):
+    # Production's push_subscriptions has updated_at NOT NULL and enabled; a sign-up must fill both.
+    uid = add_user(appmod, "notnull@example.com")
+    assert _subscribe(client, uid).status_code == 200
+    c = appmod.db()
+    row = dict(c.execute("SELECT created_at, updated_at, enabled FROM push_subscriptions WHERE user_id=?", (uid,)).fetchone())
+    c.close()
+    assert row["updated_at"] and row["updated_at"] == row["created_at"]
+    assert row["enabled"] == 1
+
+
 # --- Profile Connect button and admin member buttons layout ---------------
 
 def test_profile_actions_sit_inside_hero_and_report_is_collapsed(appmod, client):
