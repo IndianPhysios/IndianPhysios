@@ -70,6 +70,9 @@
 
                 {% elif current_user %}
 
+                    {% if is_super_admin() %}
+                    <a class="btn profile-edit-btn" href="{{url_for('message_user',user_id=user.id)}}">💬 Message</a>
+                    {% endif %}
                     <form method="post"
                           action="{{url_for('connect',user_id=user.id)}}">
                         <input type="hidden"
