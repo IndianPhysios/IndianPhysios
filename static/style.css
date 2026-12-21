@@ -3395,7 +3395,8 @@ img[src*="/media/profile/"] {
     font-size: 14px;
     text-align: center;
 }
-.ux-admin-member > div:first-child { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.ux-admin-member > div:first-child,
+.ux-admin-member > .ux-bulk-pick + div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 
 @media (max-width: 850px) {
     .profile-hero .profile-hero-actions { flex-basis: 170px; }
@@ -3406,4 +3407,18 @@ img[src*="/media/profile/"] {
     .ux-admin-member { flex-direction: column; align-items: stretch; }
     .ux-admin-actions { flex-basis: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .ux-admin-actions .btn { min-height: 44px; padding: 9px 8px; white-space: nowrap; }
+}
+
+/* ADMIN BULK ACTIONS: checkbox per member card + sticky action bar on /admin */
+.ux-bulk-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.ux-bulk-all { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; margin: 0; }
+.ux-bulk-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.ux-bulk-buttons .btn[disabled] { opacity: .45; cursor: not-allowed; }
+.ux-bulk-delete { background: #b42318 !important; border-color: #b42318 !important; color: #fff !important; }
+.ux-bulk-pick { flex: 0 0 auto; align-self: flex-start; padding-top: 6px; margin: 0; cursor: pointer; }
+.ux-bulk-pick input, .ux-bulk-all input { width: 22px; height: 22px; margin: 0; accent-color: #0f766e; }
+@media (max-width: 760px) {
+    .ux-bulk-buttons { margin-left: 0; display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+    .ux-bulk-buttons .btn { min-height: 44px; }
+    .ux-admin-member .ux-bulk-pick { padding-top: 0; }
 }

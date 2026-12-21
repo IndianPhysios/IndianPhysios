@@ -1670,3 +1670,99 @@ def test_admin_member_buttons_share_one_action_group(appmod, client):
     for label in ("View Profile", "Disable", "Delete"):
         assert label in group
     assert 'style="margin-bottom:8px;"' not in html
+
+
+# --- Admin bulk actions and super admin access -------------------------------
+
+def _bulk(client, token, action, ids, **extra):
+    data = {"csrf_token": token, "action": action, "user_ids": [str(i) for i in ids]}
+    data.update(extra)
+    return client.post("/admin/bulk", data=data)
+
+
+def _col(appmod, uid, col):
+    c = appmod.db(); row = c.execute(f"SELECT {col} FROM users WHERE id=?", (uid,)).fetchone(); c.close()
+    return row[col] if row else None
+
+
+def test_admin_page_has_bulk_checkboxes(appmod, client):
+    owner = add_user(appmod, "owner@example.com")
+    a = add_user(appmod, "a@example.com")
+    login_as(client, owner)
+    html = client.get("/admin").get_data(as_text=True)
+    assert 'id="bulk-form"' in html and f'name="user_ids" value="{a}"' in html
+    assert f'name="user_ids" value="{owner}"' not in html  # own account can't be ticked
+
+
+def test_bulk_verify_disable_restore(appmod, client):
+    owner = add_user(appmod, "owner@example.com")
+    a = add_user(appmod, "a@example.com"); b = add_user(appmod, "b@example.com")
+    token = login_as(client, owner)
+    _bulk(client, token, "verify", [a, b])
+    assert _col(appmod, a, "verified_physio") == 1 and _col(appmod, b, "verified_physio") == 1
+    _bulk(client, token, "disable", [a, b, owner])
+    assert _col(appmod, a, "disabled") == 1 and _col(appmod, b, "disabled") == 1
+    assert _col(appmod, owner, "disabled") == 0  # own account skipped
+    _bulk(client, token, "restore", [a])
+    assert _col(appmod, a, "disabled") == 0 and _col(appmod, b, "disabled") == 1
+    c = appmod.db()
+    assert c.execute("SELECT COUNT(*) AS n FROM admin_audit_log WHERE action='bulk_verify'").fetchone()["n"] == 2
+    c.close()
+
+
+def test_bulk_delete_needs_confirmation_and_skips_staff(appmod, client):
+    owner = add_user(appmod, "owner@example.com")
+    mod_user = add_user(appmod, "mod@example.com", role="moderator")
+    a = add_user(appmod, "a@example.com"); b = add_user(appmod, "b@example.com")
+    token = login_as(client, owner)
+    _bulk(client, token, "delete", [a, b])
+    assert _col(appmod, a, "id") == a  # not confirmed, nothing deleted
+    _bulk(client, token, "delete", [a, b, mod_user, owner], confirm_delete="yes")
+    assert _col(appmod, a, "id") is None and _col(appmod, b, "id") is None
+    assert _col(appmod, mod_user, "id") == mod_user and _col(appmod, owner, "id") == owner
+
+
+def test_bulk_requires_admin(appmod, client):
+    user = add_user(appmod, "u@example.com"); a = add_user(appmod, "a@example.com")
+    token = login_as(client, user)
+    assert _bulk(client, token, "verify", [a]).status_code == 403
+    assert _col(appmod, a, "verified_physio") == 0
+
+
+def test_super_admin_can_message_anyone_and_physio_can_reply(appmod, client):
+    owner = add_user(appmod, "owner@example.com", name="Site Owner")
+    a = add_user(appmod, "a@example.com", name="Asha Patel")
+    token = login_as(client, owner)
+    assert "💬 Message" in client.get(f"/profile/{a}").get_data(as_text=True)
+    client.post(f"/messages/{a}", data={"csrf_token": token, "body": "Hello from admin"})
+    token = login_as(client, a)
+    assert "Hello from admin" in client.get(f"/messages/{owner}").get_data(as_text=True)
+    client.post(f"/messages/{owner}", data={"csrf_token": token, "body": "Thanks!"})
+    c = appmod.db()
+    assert c.execute("SELECT COUNT(*) AS n FROM messages").fetchone()["n"] == 2
+    c.close()
+
+
+def test_regular_physio_still_needs_connection_to_message(appmod, client):
+    a = add_user(appmod, "a@example.com"); b = add_user(appmod, "b@example.com")
+    token = login_as(client, a)
+    assert "💬 Message" not in client.get(f"/profile/{b}").get_data(as_text=True)
+    client.post(f"/messages/{b}", data={"csrf_token": token, "body": "hi"})
+    c = appmod.db()
+    assert c.execute("SELECT COUNT(*) AS n FROM messages").fetchone()["n"] == 0
+    c.close()
+
+
+def test_super_admin_hidden_from_directory_and_sees_hidden_profiles(appmod, client):
+    owner = add_user(appmod, "owner@example.com", name="Owner Account")
+    a = add_user(appmod, "a@example.com", name="Asha Patel")
+    login_as(client, a)
+    html = client.get("/directory").get_data(as_text=True)
+    assert "Asha Patel" in html and "Owner Account" not in html
+    html = client.get("/directory?q=Owner").get_data(as_text=True)
+    assert "Owner Account" not in html
+    c = appmod.db()
+    c.execute("INSERT INTO content_moderation(content_type,content_id,status,updated_at) VALUES('profile',?,'hidden','2026-12-21')", (a,))
+    c.commit(); c.close()
+    login_as(client, owner)
+    assert client.get(f"/profile/{a}").status_code == 200

@@ -868,6 +868,27 @@ def require_admin():
     if not is_admin():
         abort(403)
 
+def is_super_admin(u=None):
+    """The super admin (the ADMIN_EMAIL owner account, or role super_admin) can open and message
+    every physio profile without a connection."""
+    u = current_user() if u is None else u
+    return bool(u and not u.get("disabled") and u.get("role") == "super_admin")
+
+def user_is_super_admin(user_id):
+    c = db(); row = c.execute("SELECT email, role, disabled FROM users WHERE id=?", (user_id,)).fetchone(); c.close()
+    if not row or row["disabled"]:
+        return False
+    return row["role"] == "super_admin" or bool(admin_email() and (row["email"] or "").lower() == admin_email())
+
+def can_message(user, other_id):
+    """Physios message each other once connected. The super admin can message anyone, and anyone
+    can reply to a conversation with the super admin."""
+    if not user or user["id"] == other_id:
+        return False
+    return is_super_admin(user) or are_connected(user["id"], other_id) or user_is_super_admin(other_id)
+
+app.jinja_env.globals.update(is_super_admin=is_super_admin)
+
 def phone_visible(owner, viewer=None):
     """A physio's phone number is shown to other signed-in physios only once an admin has verified
     that physio's profile (verified_physio == VERIFIED_BY_ADMIN, the "Verify Physio" button on
@@ -877,7 +898,7 @@ def phone_visible(owner, viewer=None):
     viewer = current_user() if viewer is None else viewer
     if not owner or not viewer or viewer.get("disabled") or not viewer.get("verified_email"):
         return False
-    if viewer["id"] == owner["id"]:
+    if viewer["id"] == owner["id"] or is_super_admin(viewer):
         return bool((owner["phone"] or "").strip())
     return bool((owner["verified_physio"] or 0) == VERIFIED_BY_ADMIN and not owner["disabled"] and (owner["phone"] or "").strip())
 
@@ -969,7 +990,7 @@ def verification_link(token):
 
 @app.route("/")
 def home():
-    c=db(); counts=dict(c.execute("SELECT (SELECT COUNT(*) FROM users) AS physios,(SELECT COUNT(*) FROM jobs) AS jobs,(SELECT COUNT(*) FROM events) AS events,(SELECT COUNT(*) FROM home_visits) AS home_visits").fetchone())
+    c=db(); counts=dict(c.execute("SELECT (SELECT COUNT(*) FROM users WHERE COALESCE(role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(email)<>?) AS physios,(SELECT COUNT(*) FROM jobs) AS jobs,(SELECT COUNT(*) FROM events) AS events,(SELECT COUNT(*) FROM home_visits) AS home_visits",(admin_email(),)).fetchone())
     # Top Physios: only physios who opted in (feature_on_home) and have a complete profile. Staff accounts are never listed.
     rows=c.execute("""SELECT users.id,users.name,users.qualification,users.specialization,users.experience,users.graduation_year,users.mpt_year,users.birth_year,
         users.city,users.state,users.verified_physio,users.photo,users.created_at FROM users
@@ -1467,8 +1488,8 @@ def directory():
         return login_redirect
     q=request.args.get("q","").strip(); state=request.args.get("state","").strip(); city=request.args.get("city","").strip(); pincode=request.args.get("pincode","").strip(); specialization=request.args.get("specialization","").strip(); c=db()
     if q or state or city or pincode or specialization:
-        like=f"%{q}%"; sl=f"%{specialization}%"; pl=f"%{pincode}%"; cl=f"%{city.lower()}%"; users=c.execute(f"SELECT {USER_COLUMNS_Q} FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE COALESCE(cm.status,'visible')='visible' AND users.disabled=0 AND users.verified_email=1 AND (users.name LIKE ? OR users.specialization LIKE ? OR users.qualification LIKE ? OR users.city LIKE ?) AND (?='' OR LOWER(TRIM(users.state))=?) AND (?='' OR LOWER(users.city) LIKE ?) AND (?='' OR users.pincode LIKE ?) AND (?='' OR users.specialization LIKE ?) ORDER BY users.name",(like,like,like,like,state,state.lower(),city,cl,pincode,pl,specialization,sl)).fetchall()
-    else: users=c.execute(f"SELECT {USER_COLUMNS_Q} FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE users.verified_email=1 AND users.disabled=0 AND COALESCE(cm.status,'visible')='visible' ORDER BY users.name").fetchall()
+        like=f"%{q}%"; sl=f"%{specialization}%"; pl=f"%{pincode}%"; cl=f"%{city.lower()}%"; users=c.execute(f"SELECT {USER_COLUMNS_Q} FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE COALESCE(cm.status,'visible')='visible' AND users.disabled=0 AND users.verified_email=1 AND COALESCE(users.role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(users.email)<>? AND (users.name LIKE ? OR users.specialization LIKE ? OR users.qualification LIKE ? OR users.city LIKE ?) AND (?='' OR LOWER(TRIM(users.state))=?) AND (?='' OR LOWER(users.city) LIKE ?) AND (?='' OR users.pincode LIKE ?) AND (?='' OR users.specialization LIKE ?) ORDER BY users.name",(admin_email(),like,like,like,like,state,state.lower(),city,cl,pincode,pl,specialization,sl)).fetchall()
+    else: users=c.execute(f"SELECT {USER_COLUMNS_Q} FROM users LEFT JOIN content_moderation cm ON cm.content_type='profile' AND cm.content_id=users.id WHERE users.verified_email=1 AND users.disabled=0 AND COALESCE(cm.status,'visible')='visible' AND COALESCE(users.role,'user') NOT IN ('super_admin','admin','moderator') AND LOWER(users.email)<>? ORDER BY users.name",(admin_email(),)).fetchall()
     c.close(); return render_template("directory.html",users=users,q=q,state=state,city=city,pincode=pincode,specialization=specialization,states=INDIAN_STATES)
 
 # Keep the existing connection, messaging, community, jobs, home visits, notifications, events and admin routes.
@@ -2041,7 +2062,7 @@ def message_user(user_id):
     if login_redirect:
         return login_redirect
     u=current_user()
-    if user_id==u["id"] or not are_connected(u["id"],user_id): flash("You can message a physiotherapist after you are connected.","error"); return redirect(url_for("profile",user_id=user_id))
+    if not can_message(u,user_id): flash("You can message a physiotherapist after you are connected.","error"); return redirect(url_for("profile",user_id=user_id))
     c=db(); target=c.execute(f"SELECT {USER_COLUMNS} FROM users WHERE id=?",(user_id,)).fetchone(); c.close()
     if not target:abort(404)
     if request.method=="POST":
@@ -2276,13 +2297,20 @@ def admin_delete(user_id):
         c.close()
         abort(404)
 
-    audit_details = f"Deleted account: {target['email']}"
+    delete_user_rows(c, admin_user["id"], target)
+    c.commit()
+    c.close()
 
+    flash(f"Account for {target['name']} was permanently deleted.","success")
+    return redirect(url_for("admin"))
+
+def delete_user_rows(c, admin_id, target):
+    """Delete one account and everything it posted, and log it. The caller commits."""
+    user_id = target["id"]
     c.execute(
         "INSERT INTO admin_audit_log(admin_user_id,action,target_user_id,details,created_at) VALUES(?,?,?,?,?)",
-        (admin_user["id"], "deleted_account", user_id, audit_details, now())
+        (admin_id, "deleted_account", user_id, f"Deleted account: {target['email']}", now())
     )
-
     c.execute("DELETE FROM verification_tokens WHERE user_id=?",(user_id,))
     c.execute("DELETE FROM password_reset_tokens WHERE user_id=?",(user_id,))
     c.execute("DELETE FROM patient_inquiries WHERE physio_id=?",(user_id,))
@@ -2296,11 +2324,48 @@ def admin_delete(user_id):
     c.execute("DELETE FROM events WHERE user_id=?",(user_id,))
     c.execute("DELETE FROM users WHERE id=?",(user_id,))
 
-    c.commit()
-    c.close()
+BULK_ACTIONS = {"verify": "verified", "disable": "disabled", "restore": "restored", "delete": "deleted"}
 
-    flash(f"Account for {target['name']} was permanently deleted.","success")
-    return redirect(url_for("admin"))
+@app.route("/admin/bulk",methods=["POST"])
+def admin_bulk():
+    """Apply Verify, Disable, Restore or Delete to every profile ticked on /admin.
+    Your own account and other staff accounts are always skipped."""
+    require_admin()
+    admin_user = current_user()
+    action = request.form.get("action","")
+    if action not in BULK_ACTIONS: abort(400)
+    ids = []
+    for raw in request.form.getlist("user_ids"):
+        if raw.isdigit() and int(raw) not in ids: ids.append(int(raw))
+    back = redirect(url_for("admin", q=request.form.get("q") or None))
+    if not ids:
+        flash("Tick at least one profile first.","error"); return back
+    if action == "delete" and request.form.get("confirm_delete") != "yes":
+        flash("Bulk delete was not confirmed, so nothing was deleted.","error"); return back
+    c = db(); done = []; skipped = 0
+    for uid in ids:
+        target = c.execute("SELECT id,name,email,role FROM users WHERE id=?",(uid,)).fetchone()
+        if not target: continue
+        is_staff = (target["role"] or "user") in STAFF_ROLES or bool(admin_email() and (target["email"] or "").lower() == admin_email())
+        if uid == admin_user["id"] or is_staff:
+            skipped += 1; continue
+        if action == "verify":
+            c.execute("UPDATE users SET verified_physio=? WHERE id=?",(VERIFIED_BY_ADMIN,uid))
+        elif action == "disable":
+            c.execute("UPDATE users SET disabled=1 WHERE id=?",(uid,))
+        elif action == "restore":
+            c.execute("UPDATE users SET disabled=0 WHERE id=?",(uid,))
+        if action == "delete":
+            delete_user_rows(c, admin_user["id"], target)
+        else:
+            c.execute("INSERT INTO admin_audit_log(admin_user_id,action,target_user_id,details,created_at) VALUES(?,?,?,?,?)",
+                      (admin_user["id"], f"bulk_{action}", uid, f"Bulk {action}: {target['email']}", now()))
+        done.append(uid)
+    c.commit(); c.close()
+    msg = f"{len(done)} profile(s) {BULK_ACTIONS[action]}."
+    if skipped: msg += f" {skipped} skipped (your own or a staff account)."
+    flash(msg, "success" if done else "error")
+    return back
 
 @app.route("/admin/verify/<int:user_id>",methods=["POST"])
 def admin_verify(user_id):

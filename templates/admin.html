@@ -30,9 +30,31 @@
     <p class="muted">{{ users|length }} account(s) currently registered.</p>
 </div>
 
+<form method="post" action="{{ url_for('admin_bulk') }}" id="bulk-form" class="card ux-bulk-bar">
+    <input type="hidden" name="csrf_token" value="{{csrf_token}}">
+    <input type="hidden" name="q" value="{{ search_query or '' }}">
+    <input type="hidden" name="confirm_delete" value="" id="bulk-confirm-delete">
+    <label class="ux-bulk-all"><input type="checkbox" id="bulk-select-all"> Select all</label>
+    <span class="muted" id="bulk-count">0 selected</span>
+    <div class="ux-bulk-buttons">
+        <button class="btn small" type="submit" name="action" value="verify" disabled>✅ Verify selected</button>
+        <button class="btn small" type="submit" name="action" value="disable" disabled>🚫 Disable selected</button>
+        <button class="btn small" type="submit" name="action" value="restore" disabled>♻️ Restore selected</button>
+        <button class="btn small ux-bulk-delete" type="submit" name="action" value="delete" disabled>🗑️ Delete selected</button>
+    </div>
+</form>
+
 {% for u in users %}
 <div class="card">
     <div class="row ux-admin-member">
+        {% set staff_row = u.role in ('super_admin','admin','moderator') or (current_user and u.id == current_user.id) %}
+        <label class="ux-bulk-pick">
+            {% if staff_row %}
+            <input type="checkbox" disabled title="Your own and staff accounts are not included in bulk actions" aria-label="Staff account, not selectable">
+            {% else %}
+            <input type="checkbox" class="bulk-pick" name="user_ids" value="{{u.id}}" form="bulk-form" aria-label="Select {{u.name}}">
+            {% endif %}
+        </label>
         <div>
             <h3>{{u.name}}</h3>
             <p>{{u.email}}</p>
@@ -63,6 +85,9 @@
 
         <div class="ux-admin-actions">
             <a class="btn small" href="{{url_for('profile',user_id=u.id)}}">👤 View Profile</a>
+            {% if is_super_admin() and current_user and u.id != current_user.id %}
+            <a class="btn small" href="{{url_for('message_user',user_id=u.id)}}">💬 Message</a>
+            {% endif %}
 
             {% if u.verified_physio != 1 %}
             <form method="post" action="{{url_for('admin_verify',user_id=u.id)}}">
@@ -95,5 +120,32 @@
     <h3>No members found</h3>
 </div>
 {% endfor %}
+
+<script>
+(function () {
+  var form = document.getElementById("bulk-form");
+  if (!form) return;
+  var all = document.getElementById("bulk-select-all");
+  var count = document.getElementById("bulk-count");
+  var picks = function () { return Array.prototype.slice.call(document.querySelectorAll(".bulk-pick")); };
+  function refresh() {
+    var n = picks().filter(function (b) { return b.checked; }).length;
+    count.textContent = n + " selected";
+    form.querySelectorAll("button[name=action]").forEach(function (b) { b.disabled = n === 0; });
+    all.checked = n > 0 && n === picks().length;
+  }
+  all.addEventListener("change", function () { picks().forEach(function (b) { b.checked = all.checked; }); refresh(); });
+  picks().forEach(function (b) { b.addEventListener("change", refresh); });
+  form.addEventListener("submit", function (e) {
+    var btn = e.submitter, n = picks().filter(function (b) { return b.checked; }).length;
+    document.getElementById("bulk-confirm-delete").value = "";
+    if (btn && btn.value === "delete") {
+      if (!window.confirm("Permanently delete " + n + " selected profile(s)? Their posts, jobs, messages and connections are deleted too. This cannot be undone.")) { e.preventDefault(); return; }
+      document.getElementById("bulk-confirm-delete").value = "yes";
+    }
+  });
+  refresh();
+})();
+</script>
 
 {% endblock %}
