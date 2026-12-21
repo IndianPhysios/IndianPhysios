@@ -55,42 +55,37 @@
 
             </div>
 
-        </div>
+            <div class="profile-hero-actions">
 
-        <div class="profile-hero-actions">
+                {% if current_user and current_user.id == user.id %}
 
-            {% if current_user and current_user.id == user.id %}
+                    <a class="btn profile-edit-btn"
+                       href="{{url_for('edit_profile')}}">
+                        ✎ Edit Profile
+                    </a>
+                    {% if profile_is_public %}
+                        {{ ui.whatsapp_button(profile_share_text(user, own=True), "Share my profile") }}
+                        {{ ui.instagram_button(profile_share_text(user, own=True), "Instagram") }}
+                    {% endif %}
 
-                <a class="btn profile-edit-btn"
-                   href="{{url_for('edit_profile')}}">
-                    ✎ Edit Profile
-                </a>
-                {% if profile_is_public %}
-                    {{ ui.whatsapp_button(profile_share_text(user, own=True), "Share my profile") }}
-                    {{ ui.instagram_button(profile_share_text(user, own=True), "Instagram") }}
+                {% elif current_user %}
+
+                    <form method="post"
+                          action="{{url_for('connect',user_id=user.id)}}">
+                        <input type="hidden"
+                               name="csrf_token"
+                               value="{{csrf_token}}">
+                        <button class="btn profile-edit-btn">
+                            🤝 Connect
+                        </button>
+                    </form>
+
+                {% endif %}
+                {% if current_user and current_user.id != user.id %}
+                    {{ ui.report("profile", user.id, "Report profile") }}
                 {% endif %}
 
-            {% elif current_user %}
-
-                <form method="post"
-                      action="{{url_for('connect',user_id=user.id)}}">
-                    <input type="hidden"
-                           name="csrf_token"
-                           value="{{csrf_token}}">
-                    <button class="btn profile-edit-btn">
-                        🤝 Connect
-                    </button>
-                </form>
-
-            {% endif %}
-            {% if current_user and current_user.id != user.id %}
-                <form method="post" action="{{url_for('submit_content_report',content_type='profile',content_id=user.id)}}" class="form">
-                    <input type="hidden" name="csrf_token" value="{{csrf_token}}">
-                    <select name="reason" required><option value="">Report profile</option><option value="spam">Spam</option><option value="harassment">Harassment</option><option value="misinformation">Misinformation</option><option value="inappropriate">Inappropriate content</option><option value="impersonation">Impersonation</option><option value="other">Other</option></select>
-                    <input name="details" maxlength="1000" placeholder="Optional details">
-                    <button class="btn ghost" type="submit">Submit report</button>
-                </form>
-            {% endif %}
+            </div>
 
         </div>
 
